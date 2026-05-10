@@ -59,6 +59,7 @@ data class EditorState(
 data class SuJianUiState(
     val allEntries: List<SentenceEntry> = emptyList(),
     val drafts: List<SentenceEntry> = emptyList(),
+    val trash: List<SentenceEntry> = emptyList(),
     val entries: List<SentenceEntry> = emptyList(),
     val query: String = "",
     val searchScope: SearchScope = SearchScope.All,
@@ -86,7 +87,8 @@ sealed interface ImportStatus {
 
 private data class StoredEntries(
     val entries: List<SentenceEntry>,
-    val drafts: List<SentenceEntry>
+    val drafts: List<SentenceEntry>,
+    val trash: List<SentenceEntry>
 )
 
 class SuJianViewModel(private val repository: SentenceRepository) : ViewModel() {
@@ -99,12 +101,19 @@ class SuJianViewModel(private val repository: SentenceRepository) : ViewModel() 
     private val backupStatus = MutableStateFlow<BackupStatus?>(null)
     private val importStatus = MutableStateFlow<ImportStatus?>(null)
 
+    init {
+        viewModelScope.launch {
+            repository.cleanupExpiredTrash()
+        }
+    }
+
     // 发布内容和草稿分开观察：首页统计只使用已发布句子，草稿箱只消费 drafts。
     private val storedEntries = combine(
         repository.entries,
-        repository.drafts
-    ) { entries, drafts ->
-        StoredEntries(entries = entries, drafts = drafts)
+        repository.drafts,
+        repository.trash
+    ) { entries, drafts, trash ->
+        StoredEntries(entries = entries, drafts = drafts, trash = trash)
     }
 
     private val contentState = combine(
@@ -127,6 +136,7 @@ class SuJianViewModel(private val repository: SentenceRepository) : ViewModel() 
         SuJianUiState(
             allEntries = stored.entries,
             drafts = stored.drafts,
+            trash = stored.trash,
             entries = filtered,
             query = search,
             searchScope = scope,
@@ -281,6 +291,18 @@ class SuJianViewModel(private val repository: SentenceRepository) : ViewModel() 
     fun delete(entry: SentenceEntry) {
         viewModelScope.launch {
             repository.delete(entry)
+        }
+    }
+
+    fun deletePermanently(entry: SentenceEntry) {
+        viewModelScope.launch {
+            repository.deletePermanently(entry)
+        }
+    }
+
+    fun emptyTrash(entries: List<SentenceEntry>) {
+        viewModelScope.launch {
+            repository.emptyTrash(entries)
         }
     }
 

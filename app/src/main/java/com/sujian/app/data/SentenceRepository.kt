@@ -6,6 +6,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.zip.ZipEntry
@@ -20,6 +21,7 @@ class SentenceRepository(
 ) {
     val entries = dao.observeAll()
     val drafts = dao.observeDrafts()
+    val trash = dao.observeTrash()
     private val prefs = context.getSharedPreferences("sujian_backup", Context.MODE_PRIVATE)
     private val profilePrefs = context.getSharedPreferences("sujian_profile", Context.MODE_PRIVATE)
 
@@ -40,16 +42,20 @@ class SentenceRepository(
     fun getProfile(): UserProfile {
         return UserProfile(
             avatarUri = profilePrefs.getString("avatar_uri", null).orEmpty(),
-            username = profilePrefs.getString("username", null).orEmpty().ifBlank { "十八" },
-            tagline = profilePrefs.getString("tagline", null).orEmpty().ifBlank { "留下一部分自己，剩下的继续向前" }
+            username = profilePrefs.getString("username", null).orEmpty().normalizeUsername(),
+            tagline = profilePrefs.getString("tagline", null).orEmpty().normalizeTagline(),
+            gender = profilePrefs.getString("gender", null).orEmpty().ifBlank { DefaultGender },
+            birthdayMillis = profilePrefs.getLong("birthday_millis", 0L).takeIf { it > 0L } ?: todayStartMillis()
         )
     }
 
     fun setProfile(profile: UserProfile) {
         profilePrefs.edit()
             .putString("avatar_uri", profile.avatarUri.trim())
-            .putString("username", profile.username.trim().ifBlank { "十八" })
-            .putString("tagline", profile.tagline.trim().ifBlank { "留下一部分自己，剩下的继续向前" })
+            .putString("username", profile.username.normalizeUsername())
+            .putString("tagline", profile.tagline.normalizeTagline())
+            .putString("gender", profile.gender.ifBlank { DefaultGender })
+            .putLong("birthday_millis", profile.birthdayMillis.takeIf { it > 0L } ?: todayStartMillis())
             .apply()
     }
 
@@ -147,6 +153,8 @@ class SentenceRepository(
                         note = item.optString("note").trim(),
                         isFavorite = item.optBoolean("isFavorite", false),
                         isDraft = item.optBoolean("isDraft", false),
+                        isDeleted = item.optBoolean("isDeleted", false),
+                        deletedAt = item.optLong("deletedAt", 0L),
                         imageUri = item.optString("imageUri").trim(),
                         textAlign = item.optString("textAlign", "start"),
                         textIndent = item.optInt("textIndent", 0),
@@ -170,7 +178,20 @@ class SentenceRepository(
     }
 
     suspend fun delete(entry: SentenceEntry) {
+        val now = System.currentTimeMillis()
+        dao.update(entry.copy(isDeleted = true, deletedAt = now, updatedAt = now))
+    }
+
+    suspend fun deletePermanently(entry: SentenceEntry) {
         dao.delete(entry)
+    }
+
+    suspend fun emptyTrash(entries: List<SentenceEntry>) {
+        entries.forEach { dao.delete(it) }
+    }
+
+    suspend fun cleanupExpiredTrash() {
+        dao.deleteTrashOlderThan(System.currentTimeMillis() - TrashRetentionMillis)
     }
 
     fun createBackup(entries: List<SentenceEntry>, targetPath: String): Result<File> {
@@ -204,9 +225,49 @@ class SentenceRepository(
 
 data class UserProfile(
     val avatarUri: String = "",
-    val username: String = "十八",
-    val tagline: String = "留下一部分自己，剩下的继续向前"
-)
+    val username: String = DefaultUsername,
+    val tagline: String = DefaultTagline,
+    val gender: String = DefaultGender,
+    val birthdayMillis: Long = 0L
+) {
+    fun isBirthdayToday(now: Long = System.currentTimeMillis()): Boolean {
+        if (birthdayMillis <= 0L) return false
+        val birthday = Calendar.getInstance(Locale.CHINA).apply { timeInMillis = birthdayMillis }
+        val today = Calendar.getInstance(Locale.CHINA).apply { timeInMillis = now }
+        return birthday.get(Calendar.MONTH) == today.get(Calendar.MONTH) &&
+            birthday.get(Calendar.DAY_OF_MONTH) == today.get(Calendar.DAY_OF_MONTH)
+    }
+
+    fun isYearEndDay(now: Long = System.currentTimeMillis()): Boolean {
+        val today = Calendar.getInstance(Locale.CHINA).apply { timeInMillis = now }
+        return today.get(Calendar.MONTH) == Calendar.DECEMBER &&
+            today.get(Calendar.DAY_OF_MONTH) == 31
+    }
+}
+
+const val DefaultUsername = "采风人_001"
+const val DefaultTagline = "唯爱此清洁，开言点素笺。"
+const val DefaultGender = "保密"
+const val TrashRetentionMillis = 30L * 24L * 60L * 60L * 1000L
+
+private fun todayStartMillis(): Long {
+    return Calendar.getInstance(Locale.CHINA).apply {
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
+}
+
+private fun String.normalizeUsername(): String {
+    val value = trim()
+    return if (value.isBlank() || value == "十八") DefaultUsername else value
+}
+
+private fun String.normalizeTagline(): String {
+    val value = trim()
+    return if (value.isBlank() || value == "留下一部分自己，剩下的继续向前") DefaultTagline else value
+}
 
 private fun List<SentenceEntry>.toBackupJson(): String {
     return joinToString(
@@ -225,6 +286,8 @@ private fun List<SentenceEntry>.toBackupJson(): String {
       "note": "${entry.note.jsonEscape()}",
       "isFavorite": ${entry.isFavorite},
       "isDraft": ${entry.isDraft},
+      "isDeleted": ${entry.isDeleted},
+      "deletedAt": ${entry.deletedAt},
       "imageUri": "${entry.imageUri.jsonEscape()}",
       "textAlign": "${entry.textAlign.jsonEscape()}",
       "textIndent": ${entry.textIndent},

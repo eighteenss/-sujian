@@ -1,9 +1,13 @@
 package com.sujian.app.ui
 
 import android.content.Context
+import android.content.ContentValues
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.provider.MediaStore
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 
@@ -11,6 +15,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -49,6 +54,8 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.FileDownload
+import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Inbox
@@ -60,6 +67,7 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -104,11 +112,19 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.sujian.app.data.SentenceEntry
 import com.sujian.app.data.UserProfile
+import com.sujian.app.data.DefaultGender
+import com.sujian.app.data.DefaultTagline
+import com.sujian.app.data.DefaultUsername
 import java.io.File
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
@@ -116,6 +132,7 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 
 @Composable
 fun SuJianApp(viewModel: SuJianViewModel) {
@@ -130,7 +147,7 @@ fun SuJianApp(viewModel: SuJianViewModel) {
             sourceOptions = uiState.sourceOptions,
             onChange = viewModel::updateEditor,
             onBack = viewModel::dismissEditor,
-            onSaveDraft = viewModel::dismissEditor,
+            onSaveDraft = viewModel::saveDraft,
             onPublish = viewModel::saveEditor
         )
     } else {
@@ -145,6 +162,8 @@ fun SuJianApp(viewModel: SuJianViewModel) {
             onEdit = viewModel::startEdit,
             onToggleFavorite = viewModel::toggleFavorite,
             onDelete = viewModel::delete,
+            onDeletePermanently = viewModel::deletePermanently,
+            onEmptyTrash = viewModel::emptyTrash,
             onBackup = viewModel::createBackup,
             onBackupPathChange = viewModel::setBackupPath,
             onProfileSave = viewModel::setProfile,
@@ -157,8 +176,20 @@ private enum class MainPage {
     Home,
     Mine,
     Drafts,
+    Trash,
     Settings,
     AccountSettings,
+    AllSentences,
+    FavoriteSentences,
+    UntaggedSentences,
+    TagSentences,
+    SourceSentences,
+    About,
+    FeatureIntro,
+    Feedback,
+    Help,
+    DeveloperNote,
+    YearReport,
     Backup,
     BackupPath
 }
@@ -175,6 +206,8 @@ private fun SuJianScreen(
     onEdit: (SentenceEntry) -> Unit,
     onToggleFavorite: (SentenceEntry) -> Unit,
     onDelete: (SentenceEntry) -> Unit,
+    onDeletePermanently: (SentenceEntry) -> Unit,
+    onEmptyTrash: (List<SentenceEntry>) -> Unit,
     onBackup: (List<SentenceEntry>) -> Unit,
     onBackupPathChange: (String) -> Unit,
     onProfileSave: (UserProfile) -> Unit,
@@ -196,7 +229,7 @@ private fun SuJianScreen(
                     label = { Text("＋") }
                 )
                 NavigationBarItem(
-                    selected = currentPage in listOf(MainPage.Mine, MainPage.Drafts, MainPage.Settings, MainPage.AccountSettings, MainPage.Backup, MainPage.BackupPath),
+                    selected = currentPage != MainPage.Home,
                     onClick = { onNavigate(MainPage.Mine) },
                     icon = { Icon(Icons.Default.Person, contentDescription = null) },
                     label = { Text("我的") }
@@ -221,19 +254,41 @@ private fun SuJianScreen(
                 profile = uiState.profile,
                 modifier = Modifier.padding(padding),
                 onDraftsClick = { onNavigate(MainPage.Drafts) },
-                onSettingsClick = { onNavigate(MainPage.Settings) }
+                onTrashClick = { onNavigate(MainPage.Trash) },
+                onSettingsClick = { onNavigate(MainPage.Settings) },
+                onAllSentencesClick = { onNavigate(MainPage.AllSentences) },
+                onFavoriteSentencesClick = { onNavigate(MainPage.FavoriteSentences) },
+                onUntaggedSentencesClick = { onNavigate(MainPage.UntaggedSentences) },
+                onTagSentencesClick = { onNavigate(MainPage.TagSentences) },
+                onSourceSentencesClick = { onNavigate(MainPage.SourceSentences) },
+                onAboutClick = { onNavigate(MainPage.About) },
+                onYearReportClick = { onNavigate(MainPage.YearReport) }
             )
-            MainPage.Drafts -> PlaceholderScreen(
+            MainPage.Drafts -> SentenceListScreen(
                 title = "草稿箱",
-                subtitle = "这里会承接未发布句子的草稿列表、恢复编辑和删除能力。",
+                entries = uiState.drafts,
                 modifier = Modifier.padding(padding),
-                onBack = { onNavigate(MainPage.Mine) }
+                onBack = { onNavigate(MainPage.Mine) },
+                onEdit = onEdit,
+                onToggleFavorite = onToggleFavorite,
+                onDelete = onDelete
+            )
+            MainPage.Trash -> TrashScreen(
+                entries = uiState.trash,
+                modifier = Modifier.padding(padding),
+                onBack = { onNavigate(MainPage.Mine) },
+                onDeleteSelected = { selected -> selected.forEach(onDeletePermanently) },
+                onEmptyTrash = { onEmptyTrash(uiState.trash) }
             )
             MainPage.Settings -> SettingsScreen(
                 modifier = Modifier.padding(padding),
                 backupPath = uiState.backupPath,
                 onBack = { onNavigate(MainPage.Mine) },
                 onAccountClick = { onNavigate(MainPage.AccountSettings) },
+                onFeatureIntroClick = { onNavigate(MainPage.FeatureIntro) },
+                onFeedbackClick = { onNavigate(MainPage.Feedback) },
+                onHelpClick = { onNavigate(MainPage.Help) },
+                onDeveloperNoteClick = { onNavigate(MainPage.DeveloperNote) },
                 onBackupClick = { onNavigate(MainPage.Backup) },
                 onBackupPathClick = { onNavigate(MainPage.BackupPath) }
             )
@@ -242,6 +297,62 @@ private fun SuJianScreen(
                 profile = uiState.profile,
                 onBack = { onNavigate(MainPage.Settings) },
                 onSave = onProfileSave
+            )
+            MainPage.AllSentences -> SentenceListScreen(
+                title = "全部句子",
+                entries = uiState.allEntries,
+                modifier = Modifier.padding(padding),
+                onBack = { onNavigate(MainPage.Mine) },
+                onEdit = onEdit,
+                onToggleFavorite = onToggleFavorite,
+                onDelete = onDelete
+            )
+            MainPage.FavoriteSentences -> SentenceListScreen(
+                title = "喜欢句子",
+                entries = uiState.allEntries.filter { it.isFavorite },
+                modifier = Modifier.padding(padding),
+                onBack = { onNavigate(MainPage.Mine) },
+                onEdit = onEdit,
+                onToggleFavorite = onToggleFavorite,
+                onDelete = onDelete
+            )
+            MainPage.UntaggedSentences -> SentenceListScreen(
+                title = "无标签句子",
+                entries = uiState.allEntries.filter { splitTags(it.tags).isEmpty() },
+                modifier = Modifier.padding(padding),
+                onBack = { onNavigate(MainPage.Mine) },
+                onEdit = onEdit,
+                onToggleFavorite = onToggleFavorite,
+                onDelete = onDelete
+            )
+            MainPage.TagSentences -> SentenceListScreen(
+                title = "标签管理",
+                entries = uiState.allEntries.filter { splitTags(it.tags).isNotEmpty() },
+                modifier = Modifier.padding(padding),
+                onBack = { onNavigate(MainPage.Mine) },
+                onEdit = onEdit,
+                onToggleFavorite = onToggleFavorite,
+                onDelete = onDelete
+            )
+            MainPage.SourceSentences -> SentenceListScreen(
+                title = "来源管理",
+                entries = uiState.allEntries.filter { it.source.isNotBlank() },
+                modifier = Modifier.padding(padding),
+                onBack = { onNavigate(MainPage.Mine) },
+                onEdit = onEdit,
+                onToggleFavorite = onToggleFavorite,
+                onDelete = onDelete
+            )
+            MainPage.About -> AboutScreen(modifier = Modifier.padding(padding), onBack = { onNavigate(MainPage.Mine) })
+            MainPage.FeatureIntro -> FeatureIntroScreen(modifier = Modifier.padding(padding), onBack = { onNavigate(MainPage.Settings) })
+            MainPage.Feedback -> FeedbackScreen(modifier = Modifier.padding(padding), onBack = { onNavigate(MainPage.Settings) })
+            MainPage.Help -> HelpScreen(modifier = Modifier.padding(padding), onBack = { onNavigate(MainPage.Settings) })
+            MainPage.DeveloperNote -> DeveloperNoteScreen(modifier = Modifier.padding(padding), onBack = { onNavigate(MainPage.Settings) })
+            MainPage.YearReport -> YearReportScreen(
+                entries = uiState.allEntries,
+                profile = uiState.profile,
+                modifier = Modifier.padding(padding),
+                onBack = { onNavigate(MainPage.Mine) }
             )
             MainPage.Backup -> BackupScreen(
                 modifier = Modifier.padding(padding),
@@ -461,13 +572,13 @@ private fun SourceStatisticsSection(entries: List<SentenceEntry>) {
                 },
                 modifier = Modifier.size(132.dp)
             )
-            HeatmapPlaceholder(
+            CurrentMonthHeatmap(
                 entries = entries,
                 modifier = Modifier.weight(1f)
             )
         }
         Text(
-            text = "最近三个月新建句子分布｜共检测到 $total 条记录",
+            text = "当前月份新建句子分布｜共检测到 $total 条记录",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -496,7 +607,15 @@ private fun MineScreen(
     profile: UserProfile,
     modifier: Modifier = Modifier,
     onDraftsClick: () -> Unit,
-    onSettingsClick: () -> Unit
+    onTrashClick: () -> Unit,
+    onSettingsClick: () -> Unit,
+    onAllSentencesClick: () -> Unit,
+    onFavoriteSentencesClick: () -> Unit,
+    onUntaggedSentencesClick: () -> Unit,
+    onTagSentencesClick: () -> Unit,
+    onSourceSentencesClick: () -> Unit,
+    onAboutClick: () -> Unit,
+    onYearReportClick: () -> Unit
 ) {
     val favoriteCount = entries.count { it.isFavorite }
     val untaggedCount = entries.count { splitTags(it.tags).isEmpty() }
@@ -533,14 +652,15 @@ private fun MineScreen(
 
         item {
             Card(
+                modifier = Modifier.clickable(onClick = onYearReportClick),
                 shape = RoundedCornerShape(8.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.12f)),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.35f))
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("2026 已过 ${yearProgress.percent}%｜余 ${yearProgress.remainingDays} 天")
+                    Text("${yearProgress.year} 已过 ${yearProgress.percent}%｜余 ${yearProgress.remainingDays} 天")
                     LinearProgressIndicator(
-                        progress = { yearProgress.percent / 100f },
+                        progress = { yearProgress.progress },
                         modifier = Modifier.fillMaxWidth(),
                         color = MaterialTheme.colorScheme.tertiary
                     )
@@ -554,27 +674,328 @@ private fun MineScreen(
                 MenuRow(Icons.Default.BookmarkBorder, "模板", "预留句子模板管理入口")
                 MenuRow(Icons.Default.Shuffle, "随机回忆", "预留随机抽取旧句子入口")
                 MenuRow(Icons.Default.Inbox, "草稿箱", "未发布句子会在这里继续编辑", onClick = onDraftsClick)
+                MenuRow(Icons.Default.Delete, "垃圾桶", "已删除句子会保留 30 天", onClick = onTrashClick)
                 MenuRow(Icons.Default.Settings, "设置", "备份、路径和应用偏好入口", onClick = onSettingsClick)
             }
         }
 
         item {
-            SectionCard(title = "句子") {
+            SectionCard(title = "\u53e5\u5b50") {
                 QuickEntryGrid(
                     entries = listOf(
-                        "全部句子" to entries.size,
-                        "喜欢句子" to favoriteCount,
-                        "无标签句子" to untaggedCount,
-                        "标签管理" to entries.flatMap { parseTags(it.tags, it.tagCategories) }.distinctBy { it.name }.size,
-                        "来源管理" to entries.mapNotNull { it.source.takeIf(String::isNotBlank) }.distinct().size
+                        QuickEntry("\u5168\u90e8\u53e5\u5b50", entries.size, onAllSentencesClick),
+                        QuickEntry("\u559c\u6b22\u53e5\u5b50", favoriteCount, onFavoriteSentencesClick),
+                        QuickEntry("\u65e0\u6807\u7b7e\u53e5\u5b50", untaggedCount, onUntaggedSentencesClick),
+                        QuickEntry("\u6807\u7b7e\u7ba1\u7406", entries.flatMap { parseTags(it.tags, it.tagCategories) }.distinctBy { it.name }.size, onTagSentencesClick),
+                        QuickEntry("\u6765\u6e90\u7ba1\u7406", entries.mapNotNull { it.source.takeIf(String::isNotBlank) }.distinct().size, onSourceSentencesClick)
                     )
                 )
             }
         }
 
         item {
-            SectionCard(title = "关于") {
-                MenuRow(Icons.Default.Info, "关于素笺", "v1.0（2026-05-08）")
+            SectionCard(title = "\u5173\u4e8e") {
+                MenuRow(Icons.Default.Info, "\u5173\u4e8e\u7d20\u7b3a", "v1.0\uff082026-05-10\uff09", onClick = onAboutClick)
+            }
+        }
+    }
+}
+
+private enum class YearReportLayout(val label: String, val columns: Int) {
+    ThreeByFour("3×4", 3),
+    FourByThree("4×3", 4),
+    TwelveByThirtyOne("12×31", 1)
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun YearReportScreen(
+    entries: List<SentenceEntry>,
+    profile: UserProfile,
+    modifier: Modifier = Modifier,
+    onBack: () -> Unit
+) {
+    val context = LocalContext.current
+    val currentYear = Calendar.getInstance(Locale.CHINA).get(Calendar.YEAR)
+    val availableYears = remember(entries) {
+        (entries.map {
+            Calendar.getInstance(Locale.CHINA).apply { timeInMillis = it.createdAt }.get(Calendar.YEAR)
+        } + currentYear).distinct().sortedDescending()
+    }
+    var selectedYear by remember(availableYears) { mutableStateOf(availableYears.firstOrNull() ?: currentYear) }
+    var yearMenuOpen by remember { mutableStateOf(false) }
+    var filterOpen by remember { mutableStateOf(false) }
+    var favoriteOnly by remember { mutableStateOf(false) }
+    var selectedSources by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var selectedTags by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var layout by remember { mutableStateOf(YearReportLayout.ThreeByFour) }
+
+    val sourceOptions = remember(entries) {
+        entries.filter { it.source.isNotBlank() }
+            .map { sourceKey(it.source, it.sourceCategory) to it.source }
+            .distinctBy { it.first }
+            .sortedBy { it.second }
+    }
+    val tagOptions = remember(entries) {
+        entries.flatMap { parseTags(it.tags, it.tagCategories) }
+            .distinctBy { tagKey(it) }
+            .sortedWith(compareBy<TagItem> { it.category }.thenBy { it.name })
+    }
+    val filteredEntries = remember(entries, selectedYear, favoriteOnly, selectedSources, selectedTags) {
+        entries.filter { entry ->
+            val calendar = Calendar.getInstance(Locale.CHINA).apply { timeInMillis = entry.createdAt }
+            val yearMatched = calendar.get(Calendar.YEAR) == selectedYear
+            val favoriteMatched = !favoriteOnly || entry.isFavorite
+            val sourceMatched = selectedSources.isEmpty() || sourceKey(entry.source, entry.sourceCategory) in selectedSources
+            val tagMatched = selectedTags.isEmpty() || parseTags(entry.tags, entry.tagCategories).any { tagKey(it) in selectedTags }
+            yearMatched && favoriteMatched && sourceMatched && tagMatched
+        }
+    }
+    val hasFilter = favoriteOnly || selectedSources.isNotEmpty() || selectedTags.isNotEmpty()
+
+    if (filterOpen) {
+        AlertDialog(
+            onDismissRequest = { filterOpen = false },
+            confirmButton = {
+                TextButton(onClick = { filterOpen = false }) { Text("完成") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        favoriteOnly = false
+                        selectedSources = emptySet()
+                        selectedTags = emptySet()
+                    }
+                ) { Text("清空") }
+            },
+            title = { Text("筛选热力图") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    FilterChip(
+                        selected = favoriteOnly,
+                        onClick = { favoriteOnly = !favoriteOnly },
+                        label = { Text("只看收藏") }
+                    )
+                    Text("来源", style = MaterialTheme.typography.titleSmall)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        sourceOptions.ifEmpty { listOf("" to "暂无来源") }.forEach { item ->
+                            FilterChip(
+                                selected = item.first in selectedSources,
+                                enabled = item.first.isNotBlank(),
+                                onClick = {
+                                    selectedSources = if (item.first in selectedSources) selectedSources - item.first else selectedSources + item.first
+                                },
+                                label = { Text(item.second) }
+                            )
+                        }
+                    }
+                    Text("标签", style = MaterialTheme.typography.titleSmall)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        tagOptions.ifEmpty { listOf(TagItem("暂无标签", "")) }.forEach { tag ->
+                            val key = tagKey(tag)
+                            FilterChip(
+                                selected = key in selectedTags,
+                                enabled = tag.category.isNotBlank() || tag.name != "暂无标签",
+                                onClick = {
+                                    selectedTags = if (key in selectedTags) selectedTags - key else selectedTags + key
+                                },
+                                label = { Text(tag.name) }
+                            )
+                        }
+                    }
+                }
+            }
+        )
+    }
+
+    Scaffold(
+        modifier = modifier,
+        topBar = {
+            TopAppBar(
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.Default.ArrowBack, contentDescription = "返回")
+                    }
+                },
+                title = {
+                    Box {
+                        Row(
+                            modifier = Modifier.clickable { yearMenuOpen = true },
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text("$selectedYear 年报")
+                            Icon(Icons.Default.ExpandMore, contentDescription = "选择年份", modifier = Modifier.size(20.dp))
+                        }
+                        DropdownMenu(expanded = yearMenuOpen, onDismissRequest = { yearMenuOpen = false }) {
+                            availableYears.forEach { year ->
+                                DropdownMenuItem(
+                                    text = { Text("$year 年") },
+                                    onClick = {
+                                        selectedYear = year
+                                        yearMenuOpen = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+                },
+                actions = {
+                    IconButton(onClick = { filterOpen = true }) {
+                        Icon(
+                            Icons.Default.FilterList,
+                            contentDescription = "筛选",
+                            tint = if (hasFilter) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    IconButton(onClick = {
+                        val uri = saveYearReportImage(context, selectedYear, profile, filteredEntries, layout)
+                        Toast.makeText(context, if (uri != null) "年报图片已保存到相册" else "保存失败", Toast.LENGTH_SHORT).show()
+                    }) {
+                        Icon(Icons.Default.FileDownload, contentDescription = "保存图片")
+                    }
+                    IconButton(onClick = {
+                        val uri = saveYearReportImage(context, selectedYear, profile, filteredEntries, layout)
+                        if (uri != null) {
+                            shareImage(context, uri)
+                        } else {
+                            Toast.makeText(context, "生成分享图片失败", Toast.LENGTH_SHORT).show()
+                        }
+                    }) {
+                        Icon(Icons.Default.Share, contentDescription = "分享")
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
+            )
+        },
+        bottomBar = {
+            Surface(color = MaterialTheme.colorScheme.surface, shadowElevation = 6.dp) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 28.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    YearReportLayout.values().forEach { option ->
+                        FilterChip(
+                            selected = layout == option,
+                            onClick = { layout = option },
+                            label = { Text(option.label) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+        },
+        containerColor = MaterialTheme.colorScheme.background
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(horizontal = 16.dp),
+            contentPadding = PaddingValues(top = 16.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp)
+        ) {
+            item { YearReportProfile(profile) }
+            val months = (0..11).toList()
+            when (layout) {
+                YearReportLayout.ThreeByFour, YearReportLayout.FourByThree -> {
+                    items(months.chunked(layout.columns)) { rowMonths ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+                            rowMonths.forEach { month ->
+                                YearReportMonthHeatmap(
+                                    data = monthHeatmap(filteredEntries, selectedYear, month),
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            repeat(layout.columns - rowMonths.size) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+                YearReportLayout.TwelveByThirtyOne -> {
+                    items(months) { month ->
+                        YearReportMonthHeatmap(
+                            data = monthHeatmap(filteredEntries, selectedYear, month),
+                            modifier = Modifier.fillMaxWidth(),
+                            compact = false
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun YearReportProfile(profile: UserProfile) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(18.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(72.dp)
+                .clip(RoundedCornerShape(36.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+            contentAlignment = Alignment.Center
+        ) {
+            ProfileAvatar(profile.avatarUri, modifier = Modifier.fillMaxSize())
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(profile.username, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            Text(profile.tagline, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun YearReportMonthHeatmap(
+    data: CurrentMonthHeatmapData,
+    modifier: Modifier = Modifier,
+    compact: Boolean = true
+) {
+    val cellSize = if (compact) 11.dp else 16.dp
+    val gap = if (compact) 3.dp else 5.dp
+    val maxCount = data.dayCounts.values.maxOrNull() ?: 1
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(data.monthLabel, style = if (compact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+            listOf("日", "一", "二", "三", "四", "五", "六").forEach { label ->
+                Text(
+                    text = label,
+                    modifier = Modifier.width(cellSize),
+                    textAlign = TextAlign.Center,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(gap)) {
+            data.cells.chunked(7).forEach { week ->
+                Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                    week.forEach { day ->
+                        if (day == null) {
+                            Box(modifier = Modifier.size(cellSize))
+                        } else {
+                            val count = data.dayCounts[day] ?: 0
+                            val alpha = if (count == 0) 0.13f else 0.32f + (count.toFloat() / maxCount * 0.58f)
+                            Box(
+                                modifier = Modifier
+                                    .size(cellSize)
+                                    .clip(RoundedCornerShape(3.dp))
+                                    .background(
+                                        if (count == 0) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f)
+                                        else MaterialTheme.colorScheme.primary.copy(alpha = alpha.coerceIn(0.32f, 0.9f))
+                                    )
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -587,6 +1008,10 @@ private fun SettingsScreen(
     backupPath: String,
     onBack: () -> Unit,
     onAccountClick: () -> Unit,
+    onFeatureIntroClick: () -> Unit,
+    onFeedbackClick: () -> Unit,
+    onHelpClick: () -> Unit,
+    onDeveloperNoteClick: () -> Unit,
     onBackupClick: () -> Unit,
     onBackupPathClick: () -> Unit
 ) {
@@ -614,15 +1039,402 @@ private fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             item {
-                SectionCard(title = "基础设置") {
-                    MenuRow(Icons.Default.Person, "账号设置", "头像、用户名和个性标签", onClick = onAccountClick)
+                SectionCard(title = "\u57fa\u7840\u8bbe\u7f6e") {
+                    MenuRow(Icons.Default.Person, "\u8d26\u53f7\u8bbe\u7f6e", "\u5934\u50cf\u3001\u7528\u6237\u540d\u548c\u4e2a\u6027\u6807\u7b7e", onClick = onAccountClick)
+                    MenuRow(Icons.Default.Info, "\u529f\u80fd\u4ecb\u7ecd", "\u4e86\u89e3\u5e94\u7528\u7684\u4e3b\u8981\u529f\u80fd", onClick = onFeatureIntroClick)
+                    MenuRow(Icons.Default.Edit, "\u53cd\u9988", "\u67e5\u770b\u8054\u7cfb\u65b9\u5f0f\u5e76\u53cd\u9988\u95ee\u9898", onClick = onFeedbackClick)
+                    MenuRow(Icons.Default.Search, "\u5e2e\u52a9", "\u5e38\u89c1\u95ee\u9898\u548c\u4f7f\u7528\u6307\u5357", onClick = onHelpClick)
                 }
             }
             item {
-                SectionCard(title = "数据") {
-                    MenuRow(Icons.Default.LibraryBooks, "数据备份", "按月份和属性筛选后保存 zip", onClick = onBackupClick)
-                    MenuRow(Icons.Default.Settings, "备份路径设置", backupPath, onClick = onBackupPathClick)
+                SectionCard(title = "\u6570\u636e") {
+                    MenuRow(Icons.Default.LibraryBooks, "\u6570\u636e\u5907\u4efd", "\u6309\u6708\u4efd\u548c\u5c5e\u6027\u7b5b\u9009\u540e\u4fdd\u5b58 zip", onClick = onBackupClick)
+                    MenuRow(Icons.Default.Settings, "\u5907\u4efd\u8def\u5f84\u8bbe\u7f6e", backupPath, onClick = onBackupPathClick)
                 }
+            }
+            item {
+                SectionCard(title = "\u5176\u4ed6\u8bbe\u7f6e") {
+                    MenuRow(Icons.Default.BookmarkBorder, "\u5f00\u53d1\u8005\u5bc4\u8bed", "\u5173\u4e8e\u7d20\u7b3a\u4ece idea \u5230\u843d\u5730\u7684\u8bb0\u5f55", onClick = onDeveloperNoteClick)
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SentenceListScreen(
+    title: String,
+    entries: List<SentenceEntry>,
+    modifier: Modifier = Modifier,
+    onBack: () -> Unit,
+    onEdit: (SentenceEntry) -> Unit,
+    onToggleFavorite: (SentenceEntry) -> Unit,
+    onDelete: (SentenceEntry) -> Unit
+) {
+    Scaffold(
+        modifier = modifier,
+        topBar = {
+            TopAppBar(
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.Default.ArrowBack, contentDescription = "\u8fd4\u56de")
+                    }
+                },
+                title = { Text(title) },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
+            )
+        },
+        containerColor = MaterialTheme.colorScheme.background
+    ) { padding ->
+        if (entries.isEmpty()) {
+            EmptyState(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+                    .padding(16.dp),
+                hasQuery = false
+            )
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+                    .padding(horizontal = 16.dp),
+                contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                item {
+                    Text("\u5171 ${entries.size} \u6761\u53e5\u5b50\u5361\u7247", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                items(entries, key = { it.id }) { entry ->
+                    SentenceCard(
+                        entry = entry,
+                        onEdit = { onEdit(entry) },
+                        onToggleFavorite = { onToggleFavorite(entry) },
+                        onDelete = { onDelete(entry) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TrashScreen(
+    entries: List<SentenceEntry>,
+    modifier: Modifier = Modifier,
+    onBack: () -> Unit,
+    onDeleteSelected: (List<SentenceEntry>) -> Unit,
+    onEmptyTrash: () -> Unit
+) {
+    var selectedIds by remember(entries) { mutableStateOf(emptySet<Long>()) }
+    val selectedEntries = entries.filter { it.id in selectedIds }
+
+    Scaffold(
+        modifier = modifier,
+        topBar = {
+            TopAppBar(
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.Default.ArrowBack, contentDescription = "返回")
+                    }
+                },
+                title = { Text("垃圾桶") },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
+            )
+        },
+        containerColor = MaterialTheme.colorScheme.background
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(horizontal = 16.dp),
+            contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item {
+                SectionCard(title = "清理说明") {
+                    Text(
+                        "删除的句子会在这里保留 30 天，超过保留时间后会在下次启动应用时自动清除。",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                onDeleteSelected(selectedEntries)
+                                selectedIds = emptySet()
+                            },
+                            enabled = selectedEntries.isNotEmpty(),
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text("删除选中")
+                        }
+                        Button(
+                            onClick = {
+                                onEmptyTrash()
+                                selectedIds = emptySet()
+                            },
+                            enabled = entries.isNotEmpty(),
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text("清空垃圾桶")
+                        }
+                    }
+                }
+            }
+
+            if (entries.isEmpty()) {
+                item {
+                    EmptyState(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(260.dp),
+                        hasQuery = false
+                    )
+                }
+            } else {
+                item {
+                    Text("共 ${entries.size} 条已删除句子，已选择 ${selectedEntries.size} 条", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                items(entries, key = { it.id }) { entry ->
+                    TrashEntryCard(
+                        entry = entry,
+                        selected = entry.id in selectedIds,
+                        onSelectedChange = { checked ->
+                            selectedIds = if (checked) selectedIds + entry.id else selectedIds - entry.id
+                        },
+                        onDelete = { onDeleteSelected(listOf(entry)) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TrashEntryCard(
+    entry: SentenceEntry,
+    selected: Boolean,
+    onSelectedChange: (Boolean) -> Unit,
+    onDelete: () -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(8.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.surfaceVariant)
+    ) {
+        Row(
+            modifier = Modifier.padding(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.Top
+        ) {
+            Checkbox(checked = selected, onCheckedChange = onSelectedChange)
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(entry.body, style = entryTextStyle(entry), maxLines = 5, overflow = TextOverflow.Ellipsis)
+                Text(
+                    "删除时间：${formatDate(entry.deletedAt.takeIf { it > 0L } ?: entry.updatedAt)}",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            }
+            IconButton(onClick = onDelete) {
+                Icon(Icons.Default.Delete, contentDescription = "彻底删除")
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AboutScreen(modifier: Modifier = Modifier, onBack: () -> Unit) {
+    var showLatestTip by remember { mutableStateOf(false) }
+
+    LaunchedEffect(showLatestTip) {
+        if (showLatestTip) {
+            delay(2600)
+            showLatestTip = false
+        }
+    }
+
+    Box(modifier = modifier.fillMaxSize()) {
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    navigationIcon = {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.Default.ArrowBack, contentDescription = "\u8fd4\u56de")
+                        }
+                    },
+                    title = { Text("\u5173\u4e8e\u7d20\u7b3a") },
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
+                )
+            },
+            containerColor = MaterialTheme.colorScheme.background
+        ) { padding ->
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+                    .padding(horizontal = 16.dp),
+                contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                item {
+                    SectionCard(title = "\u7248\u672c\u4fe1\u606f") {
+                        Text("\u5e94\u7528\u540d\u79f0\uff1a\u7d20\u7b3a")
+                        Text("\u5f53\u524d\u7248\u672c\uff1av1.0")
+                        Text("\u66f4\u65b0\u65e5\u671f\uff1a2026-05-10")
+                        Text("\u8fd0\u884c\u65b9\u5f0f\uff1a\u79bb\u7ebf\u672c\u5730\u8bb0\u5f55\uff0c\u4e0d\u4f9d\u8d56\u4e91\u7aef\u6570\u636e\u5e93")
+                        Button(onClick = { showLatestTip = true }, shape = RoundedCornerShape(8.dp)) {
+                            Text("\u68c0\u67e5\u66f4\u65b0")
+                        }
+                    }
+                }
+            }
+        }
+
+        if (showLatestTip) {
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 72.dp),
+                shape = RoundedCornerShape(8.dp),
+                color = MaterialTheme.colorScheme.inverseSurface,
+                shadowElevation = 8.dp
+            ) {
+                Text(
+                    "\u5f53\u524d\u5e94\u7528\u5df2\u7ecf\u662f\u6700\u65b0\u7248\u672c",
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
+                    color = MaterialTheme.colorScheme.inverseOnSurface
+                )
+            }
+        }
+    }
+}
+
+private data class FeatureSection(
+    val title: String,
+    val items: List<Pair<String, String>>
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun FeatureIntroScreen(modifier: Modifier = Modifier, onBack: () -> Unit) {
+    val sections = listOf(
+        FeatureSection("\u53e5\u5b50\u8bb0\u5f55", listOf("\u672c\u5730\u4fdd\u5b58" to "\u53e5\u5b50\u3001\u6807\u7b7e\u3001\u6765\u6e90\u3001\u5907\u6ce8\u3001\u6536\u85cf\u7b49\u5185\u5bb9\u90fd\u4fdd\u5b58\u5728\u624b\u673a\u672c\u5730\u3002", "\u5361\u7247\u5217\u8868" to "\u9996\u9875\u4ee5\u5361\u7247\u65b9\u5f0f\u5c55\u793a\u53e5\u5b50\uff0c\u652f\u6301\u7f16\u8f91\u3001\u5220\u9664\u548c\u6536\u85cf\u3002")),
+        FeatureSection("\u53d1\u5e03\u4e0e\u7f16\u8f91", listOf("\u53d1\u5e03\u9875" to "\u652f\u6301\u65b0\u5efa\u53e5\u5b50\u3001\u9009\u62e9\u6807\u7b7e\u548c\u6765\u6e90\u3001\u4fdd\u5b58\u8349\u7a3f\u6216\u76f4\u63a5\u53d1\u5e03\u3002", "\u5bcc\u6587\u672c" to "\u9884\u7559\u5b57\u53f7\u3001\u989c\u8272\u3001\u5bf9\u9f50\u548c\u56fe\u7247\u7b49\u6269\u5c55\u80fd\u529b\u3002")),
+        FeatureSection("\u641c\u7d22\u4e0e\u7b5b\u9009", listOf("\u8303\u56f4\u641c\u7d22" to "\u53ef\u6309\u5168\u90e8\u3001\u6b63\u6587\u3001\u6807\u7b7e\u3001\u6765\u6e90\u3001\u5907\u6ce8\u7b49\u8303\u56f4\u68c0\u7d22\u3002", "\u6536\u85cf\u7b5b\u9009" to "\u53ef\u5feb\u901f\u53ea\u770b\u5df2\u6536\u85cf\u7684\u53e5\u5b50\u3002")),
+        FeatureSection("\u6211\u7684\u4e0e\u8bbe\u7f6e", listOf("\u6211\u7684\u9875" to "\u6c47\u603b\u529f\u80fd\u5165\u53e3\u3001\u53e5\u5b50\u7edf\u8ba1\u3001\u5173\u4e8e\u4fe1\u606f\u548c\u8d26\u53f7\u5c55\u793a\u3002", "\u8d26\u53f7\u8bbe\u7f6e" to "\u652f\u6301\u81ea\u5b9a\u4e49\u5934\u50cf\u3001\u7528\u6237\u540d\u548c\u4e2a\u6027\u6807\u7b7e\u3002")),
+        FeatureSection("\u6570\u636e\u5907\u4efd", listOf("\u5907\u4efd\u5bfc\u51fa" to "\u53ef\u6309\u6708\u4efd\u3001\u6765\u6e90\u3001\u6807\u7b7e\u548c\u6536\u85cf\u72b6\u6001\u7b5b\u9009\u540e\u751f\u6210 zip \u5907\u4efd\u3002", "\u672c\u5730\u8def\u5f84" to "\u53ef\u8bbe\u7f6e\u5907\u4efd\u6587\u4ef6\u4fdd\u5b58\u8def\u5f84\u3002"))
+    )
+    var expanded by remember { mutableStateOf<String?>(null) }
+
+    SimpleTopScreen(title = "\u529f\u80fd\u4ecb\u7ecd", modifier = modifier, onBack = onBack) {
+        sections.forEach { section ->
+            SectionCard(title = section.title) {
+                TextButton(onClick = { expanded = if (expanded == section.title) null else section.title }) {
+                    Text(if (expanded == section.title) "\u6536\u8d77" else "\u5c55\u5f00\u4e0b\u4e09\u89d2")
+                    Icon(Icons.Default.ExpandMore, contentDescription = null)
+                }
+                if (expanded == section.title) {
+                    section.items.forEach { item ->
+                        SectionCard(title = item.first) {
+                            Text(item.second, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FeedbackScreen(modifier: Modifier = Modifier, onBack: () -> Unit) {
+    SimpleTopScreen(title = "\u53cd\u9988", modifier = modifier, onBack = onBack) {
+        ContactCard("\u7535\u8bdd\u53f7\u7801", "18054026723")
+        ContactCard("QQ\u53f7", "2235506411")
+        ContactCard("\u5fae\u4fe1\u53f7", "ly18054026723")
+    }
+}
+
+@Composable
+private fun HelpScreen(modifier: Modifier = Modifier, onBack: () -> Unit) {
+    val helps = listOf(
+        "\u600e\u4e48\u65b0\u5efa\u4e00\u6761\u53e5\u5b50\uff1f" to "\u70b9\u51fb\u5e95\u90e8\u4e2d\u95f4\u7684 + \u8fdb\u5165\u53d1\u5e03\u9875\uff0c\u586b\u5199\u6b63\u6587\u540e\u4fdd\u5b58\u6216\u53d1\u5e03\u3002",
+        "\u53e5\u5b50\u4f1a\u4e0a\u4f20\u5230\u7f51\u4e0a\u5417\uff1f" to "\u4e0d\u4f1a\u3002\u7d20\u7b3a\u662f\u79bb\u7ebf\u5e94\u7528\uff0c\u6570\u636e\u4fdd\u5b58\u5728\u624b\u673a\u672c\u5730\u3002",
+        "\u600e\u4e48\u627e\u56de\u7279\u5b9a\u53e5\u5b50\uff1f" to "\u5728\u9996\u9875\u641c\u7d22\u6846\u8f93\u5165\u5173\u952e\u8bcd\uff0c\u4e5f\u53ef\u5207\u6362\u641c\u7d22\u8303\u56f4\u5230\u6807\u7b7e\u3001\u6765\u6e90\u6216\u5907\u6ce8\u3002",
+        "\u5907\u4efd\u6587\u4ef6\u5728\u54ea\u91cc\uff1f" to "\u8fdb\u5165\u6211\u7684 > \u8bbe\u7f6e > \u6570\u636e\u5907\u4efd\u6216\u5907\u4efd\u8def\u5f84\u8bbe\u7f6e\uff0c\u53ef\u67e5\u770b\u5e76\u8c03\u6574\u4fdd\u5b58\u8def\u5f84\u3002",
+        "\u5934\u50cf\u4e0d\u663e\u793a\u600e\u4e48\u529e\uff1f" to "\u8bf7\u91cd\u65b0\u8fdb\u5165\u8d26\u53f7\u8bbe\u7f6e\u9009\u62e9\u76f8\u518c\u6216\u62cd\u6444\u5934\u50cf\uff0c\u4fdd\u5b58\u540e\u4f1a\u540c\u6b65\u5230\u6211\u7684\u9875\u3002",
+        "\u6a21\u62df\u5668\u8fd0\u884c\u4e0d\u8d77\u6765\u600e\u4e48\u529e\uff1f" to "\u5148\u786e\u8ba4 Android Studio \u5df2\u5b8c\u6210 Gradle Sync\uff0c\u7136\u540e\u5728 Device Manager \u542f\u52a8 Sujian_Pixel \u6216\u5176\u4ed6\u6a21\u62df\u5668\u3002"
+    )
+    SimpleTopScreen(title = "\u5e2e\u52a9", modifier = modifier, onBack = onBack) {
+        helps.forEach { item ->
+            SectionCard(title = item.first) {
+                Text(item.second, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+@Composable
+private fun DeveloperNoteScreen(modifier: Modifier = Modifier, onBack: () -> Unit) {
+    SimpleTopScreen(title = "\u5f00\u53d1\u8005\u5bc4\u8bed", modifier = modifier, onBack = onBack) {
+        SectionCard(title = "\u4ece\u4e00\u4e2a\u5410\u69fd\u5f00\u59cb") {
+            Text(
+                "\u6211\u505a\u7d20\u7b3a\u7684\u5ff5\u5934\uff0c\u8d77\u521d\u5176\u5b9e\u5f88\u7b80\u5355\u3002\u4e94\u6708\u56db\u53f7\u665a\u4e0a\uff0c\u6211\u548c\u820d\u53cb\u5410\u69fd\uff1a\u5e02\u9762\u4e0a\u8bb0\u5f55\u53e5\u5b50\u6587\u6848\u7684\u8f6f\u4ef6\uff0c\u6709\u7684\u529f\u80fd\u5806\u5f97\u4e71\uff0c\u7528\u8d77\u6765\u4e0d\u987a\u624b\uff1b\u6709\u7684\u5219\u628a\u57fa\u7840\u80fd\u529b\u653e\u8fdb VIP \u548c\u5e7f\u544a\u91cc\u3002\u820d\u53cb\u968f\u53e3\u8bf4\uff1a\u90a3\u4f60\u81ea\u5df1\u505a\u4e00\u4e2a\u5457\u3002\u6211\u5f53\u65f6\u89c9\u5f97\u8fd9\u4ef6\u4e8b\u5f88\u8d39\u52b2\uff0c\u4e5f\u4e0d\u4e00\u5b9a\u80fd\u6210\uff0c\u4f46\u540e\u6765\u60f3\u60f3\uff0c\u597d\u50cf\u4e5f\u4e0d\u662f\u4e0d\u80fd\u505a\u3002\n\n\u6240\u4ee5\u7d20\u7b3a\u7684\u76ee\u6807\u4e00\u5f00\u59cb\u5c31\u5f88\u660e\u786e\uff1a\u5b83\u4e0d\u8981\u590d\u6742\uff0c\u4e0d\u8981\u4e91\u7aef\u7ed1\u5b9a\uff0c\u4e0d\u8981\u5e7f\u544a\u6253\u6270\uff0c\u53ea\u8981\u628a\u201c\u8bb0\u4e0b\u4e00\u53e5\u8bdd\u201d\u8fd9\u4ef6\u4e8b\u505a\u5f97\u8db3\u591f\u987a\u624b\u3002\u4ece\u6700\u521d\u7684\u672c\u5730 Room \u6570\u636e\u5e93\u3001\u53e5\u5b50\u5217\u8868\u3001\u65b0\u5efa\u7f16\u8f91\uff0c\u5230\u540e\u6765\u7684\u5e95\u90e8\u5bfc\u822a\u3001\u6211\u7684\u9875\u3001\u8349\u7a3f\u7bb1\u3001\u6570\u636e\u5907\u4efd\u3001\u8d26\u53f7\u8bbe\u7f6e\uff0c\u6bcf\u4e00\u6b65\u90fd\u662f\u56f4\u7ed5\u4e00\u4e2a\u9700\u6c42\uff1a\u8ba9\u53e5\u5b50\u80fd\u88ab\u5b89\u9759\u5730\u6536\u597d\uff0c\u4e5f\u80fd\u5728\u9700\u8981\u65f6\u5feb\u901f\u627e\u56de\u6765\u3002\n\n\u6211\u5e0c\u671b\u5b83\u6700\u7ec8\u662f\u4e00\u4e2a\u5e72\u51c0\u3001\u79bb\u7ebf\u3001\u53ef\u9760\u7684\u5c0f\u5de5\u5177\u3002\u5b83\u4e0d\u9700\u8981\u50cf\u5927\u5e73\u53f0\u4e00\u6837\u201c\u4ec0\u4e48\u90fd\u505a\u201d\uff0c\u53ea\u8981\u5728\u4f60\u60f3\u7559\u4e0b\u4e00\u53e5\u8bdd\u7684\u65f6\u5019\uff0c\u6253\u5f00\u5b83\uff0c\u5199\u4e0b\u6765\uff0c\u6536\u8d77\u6765\uff0c\u5c31\u591f\u4e86\u3002",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodyLarge
+            )
+        }
+    }
+}
+
+@Composable
+private fun ContactCard(title: String, value: String) {
+    SectionCard(title = title) {
+        Text(value, style = MaterialTheme.typography.titleMedium)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SimpleTopScreen(
+    title: String,
+    modifier: Modifier = Modifier,
+    onBack: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Scaffold(
+        modifier = modifier,
+        topBar = {
+            TopAppBar(
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.Default.ArrowBack, contentDescription = "\u8fd4\u56de")
+                    }
+                },
+                title = { Text(title) },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
+            )
+        },
+        containerColor = MaterialTheme.colorScheme.background
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(horizontal = 16.dp),
+            contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(16.dp), content = content)
             }
         }
     }
@@ -640,6 +1452,8 @@ private fun AccountSettingsScreen(
     var avatarUri by remember(profile) { mutableStateOf(profile.avatarUri) }
     var username by remember(profile) { mutableStateOf(profile.username) }
     var tagline by remember(profile) { mutableStateOf(profile.tagline) }
+    var gender by remember(profile) { mutableStateOf(profile.gender.ifBlank { DefaultGender }) }
+    var birthdayMillis by remember(profile) { mutableStateOf(profile.birthdayMillis.takeIf { it > 0L } ?: todayStartMillisForUi()) }
     var showAvatarPicker by remember { mutableStateOf(false) }
     val galleryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) avatarUri = copyAvatarFromUri(context, uri).orEmpty()
@@ -684,9 +1498,9 @@ private fun AccountSettingsScreen(
                             ProfileAvatar(avatarUri, modifier = Modifier.fillMaxSize())
                         }
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(username.ifBlank { "十八" }, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text(username.ifBlank { DefaultUsername }, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                             Text(
-                                tagline.ifBlank { "留下一部分自己，剩下的继续向前" },
+                                tagline.ifBlank { DefaultTagline },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -718,9 +1532,22 @@ private fun AccountSettingsScreen(
                         minLines = 2,
                         shape = RoundedCornerShape(8.dp)
                     )
+                    ProfileGenderSelector(value = gender, onChange = { gender = it })
+                    ProfileBirthdaySelector(
+                        birthdayMillis = birthdayMillis,
+                        onChange = { birthdayMillis = it }
+                    )
                     Button(
                         onClick = {
-                            onSave(UserProfile(avatarUri = avatarUri, username = username, tagline = tagline))
+                            onSave(
+                                UserProfile(
+                                    avatarUri = avatarUri,
+                                    username = username,
+                                    tagline = tagline,
+                                    gender = gender,
+                                    birthdayMillis = birthdayMillis
+                                )
+                            )
                             onBack()
                         },
                         modifier = Modifier.fillMaxWidth(),
@@ -1231,28 +2058,48 @@ private fun DonutChart(items: List<ChartSlice>, modifier: Modifier = Modifier) {
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun HeatmapPlaceholder(entries: List<SentenceEntry>, modifier: Modifier = Modifier) {
-    val activeDays = entries.map { it.createdAt / 86_400_000L }.toSet()
+private fun CurrentMonthHeatmap(entries: List<SentenceEntry>, modifier: Modifier = Modifier) {
+    val monthHeatmap = remember(entries) { currentMonthHeatmap(entries) }
+    val maxCount = monthHeatmap.dayCounts.values.maxOrNull() ?: 1
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Default.CalendarToday, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(modifier = Modifier.width(6.dp))
-            Text("新建句子热力图", style = MaterialTheme.typography.titleSmall)
+            Text("${monthHeatmap.monthLabel}热力图", style = MaterialTheme.typography.titleSmall)
         }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            repeat(42) { index ->
-                val isActive = activeDays.size > index % 14
-                Box(
-                    modifier = Modifier
-                        .size(width = 10.dp, height = 18.dp)
-                        .clip(RoundedCornerShape(5.dp))
-                        .background(
-                            if (isActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f + (index % 3) * 0.15f)
-                            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-                        )
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            listOf("日", "一", "二", "三", "四", "五", "六").forEach { label ->
+                Text(
+                    text = label,
+                    modifier = Modifier.width(12.dp),
+                    textAlign = TextAlign.Center,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            monthHeatmap.cells.chunked(7).forEach { week ->
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    week.forEach { day ->
+                        if (day == null) {
+                            Box(modifier = Modifier.size(12.dp))
+                        } else {
+                            val count = monthHeatmap.dayCounts[day] ?: 0
+                            val alpha = if (count == 0) 0.18f else 0.32f + (count.toFloat() / maxCount * 0.58f)
+                            Box(
+                                modifier = Modifier
+                                    .size(12.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(
+                                        if (count == 0) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                        else MaterialTheme.colorScheme.primary.copy(alpha = alpha.coerceIn(0.32f, 0.9f))
+                                    )
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -1291,23 +2138,76 @@ private fun MenuRow(
     }
 }
 
+private data class QuickEntry(
+    val title: String,
+    val count: Int,
+    val onClick: () -> Unit
+)
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun QuickEntryGrid(entries: List<Pair<String, Int>>) {
+private fun QuickEntryGrid(entries: List<QuickEntry>) {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         entries.forEach { item ->
             FilledTonalButton(
-                onClick = {},
-                enabled = false,
+                onClick = item.onClick,
                 shape = RoundedCornerShape(28.dp)
             ) {
-                Text("${item.first} ${item.second}")
+                Text("${item.title} ${item.count}")
             }
         }
     }
 }
 
-private data class YearProgress(val percent: Int, val remainingDays: Int)
+private data class YearProgress(
+    val year: Int,
+    val percent: Int,
+    val progress: Float,
+    val remainingDays: Int
+)
+
+private data class CurrentMonthHeatmapData(
+    val monthLabel: String,
+    val cells: List<Int?>,
+    val dayCounts: Map<Int, Int>
+)
+
+private fun currentMonthHeatmap(entries: List<SentenceEntry>): CurrentMonthHeatmapData {
+    val now = Calendar.getInstance(Locale.CHINA)
+    return monthHeatmap(entries, now.get(Calendar.YEAR), now.get(Calendar.MONTH))
+}
+
+private fun monthHeatmap(entries: List<SentenceEntry>, year: Int, month: Int): CurrentMonthHeatmapData {
+    val monthStart = Calendar.getInstance(Locale.CHINA).apply {
+        set(Calendar.YEAR, year)
+        set(Calendar.MONTH, month)
+        set(Calendar.DAY_OF_MONTH, 1)
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }
+    val daysInMonth = monthStart.getActualMaximum(Calendar.DAY_OF_MONTH)
+    val firstDayOffset = monthStart.get(Calendar.DAY_OF_WEEK) - Calendar.SUNDAY
+    val dayCounts = entries
+        .mapNotNull { entry ->
+            val calendar = Calendar.getInstance(Locale.CHINA).apply { timeInMillis = entry.createdAt }
+            if (calendar.get(Calendar.YEAR) == year && calendar.get(Calendar.MONTH) == month) {
+                calendar.get(Calendar.DAY_OF_MONTH)
+            } else {
+                null
+            }
+        }
+        .groupingBy { it }
+        .eachCount()
+    val datedCells = List(firstDayOffset) { null } + (1..daysInMonth).map { it }
+    val trailingCells = (7 - datedCells.size % 7).takeIf { it < 7 } ?: 0
+    return CurrentMonthHeatmapData(
+        monthLabel = SimpleDateFormat("M 月", Locale.CHINA).format(monthStart.time),
+        cells = datedCells + List(trailingCells) { null },
+        dayCounts = dayCounts
+    )
+}
 
 private data class BackupMonthGroup(
     val key: String,
@@ -1358,26 +2258,147 @@ private fun estimateBackupSizeMb(entries: List<SentenceEntry>): Double {
 
 private fun currentYearProgress(): YearProgress {
     val now = Calendar.getInstance(Locale.CHINA)
-    val start = Calendar.getInstance(Locale.CHINA).apply {
-        set(Calendar.MONTH, Calendar.JANUARY)
-        set(Calendar.DAY_OF_MONTH, 1)
-        set(Calendar.HOUR_OF_DAY, 0)
-        set(Calendar.MINUTE, 0)
-        set(Calendar.SECOND, 0)
-        set(Calendar.MILLISECOND, 0)
+    val year = now.get(Calendar.YEAR)
+    val passedDays = now.get(Calendar.DAY_OF_YEAR)
+    val totalDays = now.getActualMaximum(Calendar.DAY_OF_YEAR).coerceAtLeast(1)
+    val progress = (passedDays.toFloat() / totalDays).coerceIn(0f, 1f)
+    return YearProgress(
+        year = year,
+        percent = (progress * 100f).roundToInt(),
+        progress = progress,
+        remainingDays = (totalDays - passedDays).coerceAtLeast(0)
+    )
+}
+
+private fun saveYearReportImage(
+    context: Context,
+    year: Int,
+    profile: UserProfile,
+    entries: List<SentenceEntry>,
+    layout: YearReportLayout
+): Uri? {
+    return runCatching {
+        val bitmap = createYearReportBitmap(context, year, profile, entries, layout)
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, "sujian_year_report_${year}_${System.currentTimeMillis()}.png")
+            put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+            put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/SuJian")
+        }
+        val resolver = context.contentResolver
+        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return null
+        resolver.openOutputStream(uri)?.use { output ->
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)
+        } ?: return null
+        uri
+    }.getOrNull()
+}
+
+private fun shareImage(context: Context, uri: Uri) {
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = "image/png"
+        putExtra(Intent.EXTRA_STREAM, uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
-    val end = Calendar.getInstance(Locale.CHINA).apply {
-        set(Calendar.MONTH, Calendar.DECEMBER)
-        set(Calendar.DAY_OF_MONTH, 31)
-        set(Calendar.HOUR_OF_DAY, 23)
-        set(Calendar.MINUTE, 59)
-        set(Calendar.SECOND, 59)
-        set(Calendar.MILLISECOND, 999)
+    context.startActivity(Intent.createChooser(intent, "分享素笺年报"))
+}
+
+private fun createYearReportBitmap(
+    context: Context,
+    year: Int,
+    profile: UserProfile,
+    entries: List<SentenceEntry>,
+    layout: YearReportLayout
+): Bitmap {
+    val width = 1080
+    val columns = layout.columns
+    val monthWidth = (width - 96 - (columns - 1) * 28) / columns
+    val monthHeight = if (layout == YearReportLayout.TwelveByThirtyOne) 300 else 230
+    val rows = (12 + columns - 1) / columns
+    val height = 260 + rows * monthHeight + (rows - 1) * 34 + 92
+    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    val canvas = android.graphics.Canvas(bitmap)
+    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+    val textPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.rgb(35, 32, 29)
+        typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
     }
-    val elapsed = (now.timeInMillis - start.timeInMillis).coerceAtLeast(0)
-    val duration = (end.timeInMillis - start.timeInMillis).coerceAtLeast(1)
-    val remaining = ((end.timeInMillis - now.timeInMillis).coerceAtLeast(0) / 86_400_000L).toInt()
-    return YearProgress(percent = (elapsed * 100f / duration).roundToInt(), remainingDays = remaining)
+    val subPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.rgb(92, 86, 78)
+    }
+    canvas.drawColor(android.graphics.Color.rgb(252, 249, 243))
+
+    paint.color = android.graphics.Color.rgb(232, 226, 216)
+    canvas.drawCircle(96f, 112f, 48f, paint)
+    val avatarInitial = profile.username.firstOrNull()?.toString() ?: "素"
+    textPaint.textSize = 44f
+    textPaint.textAlign = android.graphics.Paint.Align.CENTER
+    canvas.drawText(avatarInitial, 96f, 128f, textPaint)
+    textPaint.textAlign = android.graphics.Paint.Align.LEFT
+    textPaint.textSize = 52f
+    canvas.drawText(profile.username, 168f, 104f, textPaint)
+    subPaint.textSize = 34f
+    canvas.drawText(profile.tagline, 168f, 154f, subPaint)
+    textPaint.textSize = 38f
+    canvas.drawText("$year 年报", 48f, 228f, textPaint)
+
+    var y = 276f
+    val monthGap = 28
+    val rowGap = 34
+    (0..11).forEach { month ->
+        val col = month % columns
+        val row = month / columns
+        val x = 48f + col * (monthWidth + monthGap)
+        y = 276f + row * (monthHeight + rowGap)
+        drawReportMonth(canvas, x, y, monthWidth.toFloat(), monthHeatmap(entries, year, month))
+    }
+
+    subPaint.textSize = 28f
+    subPaint.textAlign = android.graphics.Paint.Align.CENTER
+    canvas.drawText("由素笺生成 · 本地离线句子记录", width / 2f, height - 42f, subPaint)
+    return bitmap
+}
+
+private fun drawReportMonth(
+    canvas: android.graphics.Canvas,
+    x: Float,
+    y: Float,
+    width: Float,
+    data: CurrentMonthHeatmapData
+) {
+    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+    val textPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.rgb(35, 32, 29)
+        typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+        textSize = 34f
+    }
+    val labelPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.rgb(96, 91, 84)
+        textSize = 22f
+        textAlign = android.graphics.Paint.Align.CENTER
+    }
+    canvas.drawText(data.monthLabel, x, y, textPaint)
+    val cell = (width - 6 * 8f) / 7f
+    val startY = y + 42f
+    listOf("日", "一", "二", "三", "四", "五", "六").forEachIndexed { index, label ->
+        canvas.drawText(label, x + index * (cell + 8f) + cell / 2f, startY, labelPaint)
+    }
+    val maxCount = data.dayCounts.values.maxOrNull() ?: 1
+    data.cells.chunked(7).forEachIndexed { weekIndex, week ->
+        week.forEachIndexed { dayIndex, day ->
+            if (day != null) {
+                val count = data.dayCounts[day] ?: 0
+                val alpha = if (count == 0) 34 else (88 + count * 150 / maxCount).coerceIn(88, 230)
+                paint.color = if (count == 0) {
+                    android.graphics.Color.argb(alpha, 232, 226, 216)
+                } else {
+                    android.graphics.Color.argb(alpha, 49, 91, 82)
+                }
+                val left = x + dayIndex * (cell + 8f)
+                val top = startY + 18f + weekIndex * (cell + 8f)
+                canvas.drawRoundRect(left, top, left + cell, top + cell, 7f, 7f, paint)
+            }
+        }
+    }
 }
 
 private val statColors = listOf(
@@ -1484,6 +2505,13 @@ private fun PublishScreen(
 ) {
     var tagDialogOpen by remember { mutableStateOf(false) }
     var sourceDialogOpen by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        uri ?: return@rememberLauncherForActivityResult
+        copySentenceImageFromUri(context, uri)?.let { savedUri ->
+            onChange { it.copy(imageUri = savedUri) }
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -1528,36 +2556,25 @@ private fun PublishScreen(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .aspectRatio(2.4f)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Icon(
-                                    Icons.Default.Image,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Text(
-                                    text = "为句子添加图片（可选）",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
+                        SentenceImagePicker(
+                            imageUri = state.imageUri,
+                            onPick = { imagePicker.launch("image/*") },
+                            onClear = { onChange { it.copy(imageUri = "") } }
+                        )
 
                         OutlinedTextField(
                             value = state.body,
-                            onValueChange = { value -> onChange { it.copy(body = value.take(140)) } },
-                            modifier = Modifier.fillMaxWidth(),
+                            onValueChange = { value -> onChange { it.copy(body = value) } },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = state.textIndent.dp),
                             minLines = 7,
                             label = { Text("摘一片轻盈的文字，让它栖居于此……") },
+                            textStyle = editorTextStyle(state),
                             shape = RoundedCornerShape(8.dp)
                         )
+
+                        RichTextToolbar(state = state, onChange = onChange)
 
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             FilterChip(
@@ -1574,7 +2591,7 @@ private fun PublishScreen(
                             )
                             Spacer(modifier = Modifier.weight(1f))
                             Text(
-                                text = "${state.characterCount}/140",
+                                text = "${state.characterCount} 字",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1636,6 +2653,149 @@ private fun PublishScreen(
             onSelectedChange = { source -> onChange { it.copy(source = source) } }
         )
     }
+}
+
+@Composable
+private fun SentenceImagePicker(
+    imageUri: String,
+    onPick: () -> Unit,
+    onClear: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(2.4f)
+            .clip(RoundedCornerShape(6.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
+        contentAlignment = Alignment.Center
+    ) {
+        if (imageUri.isNotBlank()) {
+            StoredImage(
+                imageUri = imageUri,
+                modifier = Modifier.fillMaxSize(),
+                contentDescription = "句子图片"
+            )
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilledTonalButton(onClick = onPick, shape = RoundedCornerShape(8.dp)) {
+                    Text("更换")
+                }
+                FilledTonalButton(onClick = onClear, shape = RoundedCornerShape(8.dp)) {
+                    Text("移除")
+                }
+            }
+        } else {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(
+                    Icons.Default.Image,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "为句子添加图片（可选）",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedButton(onClick = onPick, shape = RoundedCornerShape(8.dp)) {
+                    Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("选择图片")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RichTextToolbar(
+    state: EditorState,
+    onChange: ((EditorState) -> EditorState) -> Unit
+) {
+    val colors = listOf("#24211E", "#315B52", "#8A5A44", "#D49B2A", "#B3261E")
+
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        item { FormatTextChip("B", state.isBold) { onChange { it.copy(isBold = !it.isBold) } } }
+        item { FormatTextChip("I", state.isItalic) { onChange { it.copy(isItalic = !it.isItalic) } } }
+        item { FormatTextChip("U", state.isUnderline) { onChange { it.copy(isUnderline = !it.isUnderline) } } }
+        item { FormatTextChip("左", state.textAlign == "start") { onChange { it.copy(textAlign = "start") } } }
+        item { FormatTextChip("中", state.textAlign == "center") { onChange { it.copy(textAlign = "center") } } }
+        item { FormatTextChip("右", state.textAlign == "end") { onChange { it.copy(textAlign = "end") } } }
+        item { FormatTextChip("缩-", false) { onChange { it.copy(textIndent = (it.textIndent - 12).coerceAtLeast(0)) } } }
+        item { FormatTextChip("缩+", state.textIndent > 0) { onChange { it.copy(textIndent = (it.textIndent + 12).coerceAtMost(48)) } } }
+        item { FormatTextChip("A-", false) { onChange { it.copy(textSize = (it.textSize - 2).coerceAtLeast(14)) } } }
+        item { FormatTextChip("${state.textSize}sp", false) { onChange { it.copy(textSize = (it.textSize + 2).coerceAtMost(30)) } } }
+        colors.forEach { color ->
+            item {
+                TextButton(
+                    onClick = { onChange { it.copy(textColor = color) } },
+                    modifier = Modifier.size(36.dp),
+                    contentPadding = PaddingValues(0.dp),
+                    shape = RoundedCornerShape(18.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(if (state.textColor == color) 28.dp else 22.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(parseHexColor(color))
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FormatTextChip(text: String, selected: Boolean, onClick: () -> Unit) {
+    FilterChip(
+        selected = selected,
+        onClick = onClick,
+        label = {
+            Text(
+                text = text,
+                fontWeight = if (text == "B") FontWeight.Bold else FontWeight.Normal,
+                fontStyle = if (text == "I") FontStyle.Italic else FontStyle.Normal,
+                textDecoration = if (text == "U") TextDecoration.Underline else TextDecoration.None
+            )
+        }
+    )
+}
+
+private fun editorTextStyle(state: EditorState): TextStyle {
+    return TextStyle(
+        color = parseHexColor(state.textColor),
+        fontSize = state.textSize.sp,
+        fontWeight = if (state.isBold) FontWeight.Bold else FontWeight.Normal,
+        fontStyle = if (state.isItalic) FontStyle.Italic else FontStyle.Normal,
+        textDecoration = if (state.isUnderline) TextDecoration.Underline else TextDecoration.None,
+        textAlign = when (state.textAlign) {
+            "center" -> TextAlign.Center
+            "end" -> TextAlign.End
+            else -> TextAlign.Start
+        }
+    )
+}
+
+private fun entryTextStyle(entry: SentenceEntry): TextStyle {
+    return TextStyle(
+        color = parseHexColor(entry.textColor),
+        fontSize = entry.textSize.sp,
+        fontWeight = if (entry.isBold) FontWeight.Bold else FontWeight.Normal,
+        fontStyle = if (entry.isItalic) FontStyle.Italic else FontStyle.Normal,
+        textDecoration = if (entry.isUnderline) TextDecoration.Underline else TextDecoration.None,
+        textAlign = when (entry.textAlign) {
+            "center" -> TextAlign.Center
+            "end" -> TextAlign.End
+            else -> TextAlign.Start
+        }
+    )
+}
+
+private fun parseHexColor(raw: String): Color {
+    return runCatching { Color(android.graphics.Color.parseColor(raw)) }.getOrDefault(Color(0xFF24211E))
 }
 
 @Composable
@@ -1860,12 +3020,23 @@ private fun SentenceCard(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            if (entry.imageUri.isNotBlank()) {
+                StoredImage(
+                    imageUri = entry.imageUri,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(2.4f)
+                        .clip(RoundedCornerShape(6.dp)),
+                    contentDescription = "句子图片"
+                )
+            }
             Row(verticalAlignment = Alignment.Top) {
                 Text(
                     text = entry.body,
-                    modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurface
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(start = entry.textIndent.dp),
+                    style = entryTextStyle(entry)
                 )
                 IconButton(onClick = onToggleFavorite, modifier = Modifier.size(40.dp)) {
                     Icon(
@@ -1914,6 +3085,173 @@ private fun SentenceCard(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ProfileGenderSelector(value: String, onChange: (String) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    val options = listOf("保密", "男", "女")
+
+    Box {
+        OutlinedButton(
+            onClick = { expanded = true },
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(8.dp)
+        ) {
+            Text("性别：${value.ifBlank { DefaultGender }}", modifier = Modifier.weight(1f), textAlign = TextAlign.Start)
+            Icon(Icons.Default.ExpandMore, contentDescription = null)
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            options.forEach { option ->
+                DropdownMenuItem(
+                    text = { Text(option) },
+                    onClick = {
+                        onChange(option)
+                        expanded = false
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProfileBirthdaySelector(birthdayMillis: Long, onChange: (Long) -> Unit) {
+    val calendar = remember(birthdayMillis) {
+        Calendar.getInstance(Locale.CHINA).apply { timeInMillis = birthdayMillis.takeIf { it > 0L } ?: todayStartMillisForUi() }
+    }
+    var year by remember(birthdayMillis) { mutableStateOf(calendar.get(Calendar.YEAR)) }
+    var month by remember(birthdayMillis) { mutableStateOf(calendar.get(Calendar.MONTH) + 1) }
+    var day by remember(birthdayMillis) { mutableStateOf(calendar.get(Calendar.DAY_OF_MONTH)) }
+
+    fun commit(nextYear: Int = year, nextMonth: Int = month, nextDay: Int = day) {
+        val maxDay = maxDayOfMonth(nextYear, nextMonth)
+        val safeDay = nextDay.coerceIn(1, maxDay)
+        year = nextYear
+        month = nextMonth
+        day = safeDay
+        onChange(
+            Calendar.getInstance(Locale.CHINA).apply {
+                set(Calendar.YEAR, nextYear)
+                set(Calendar.MONTH, nextMonth - 1)
+                set(Calendar.DAY_OF_MONTH, safeDay)
+                set(Calendar.HOUR_OF_DAY, 0)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }.timeInMillis
+        )
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("生日", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            DatePartDropdown(
+                label = "年",
+                value = year,
+                options = ((Calendar.getInstance(Locale.CHINA).get(Calendar.YEAR) - 100)..Calendar.getInstance(Locale.CHINA).get(Calendar.YEAR)).toList().reversed(),
+                modifier = Modifier.weight(1.2f),
+                onChange = { commit(nextYear = it) }
+            )
+            DatePartDropdown(
+                label = "月",
+                value = month,
+                options = (1..12).toList(),
+                modifier = Modifier.weight(1f),
+                onChange = { commit(nextMonth = it) }
+            )
+            DatePartDropdown(
+                label = "日",
+                value = day,
+                options = (1..maxDayOfMonth(year, month)).toList(),
+                modifier = Modifier.weight(1f),
+                onChange = { commit(nextDay = it) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun DatePartDropdown(
+    label: String,
+    value: Int,
+    options: List<Int>,
+    modifier: Modifier = Modifier,
+    onChange: (Int) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+
+    Box(modifier = modifier) {
+        OutlinedButton(
+            onClick = { expanded = true },
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(8.dp),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+        ) {
+            Text("$value$label", maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            Column(
+                modifier = Modifier
+                    .height(240.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                options.forEach { option ->
+                    DropdownMenuItem(
+                        text = { Text("$option$label") },
+                        onClick = {
+                            onChange(option)
+                            expanded = false
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun todayStartMillisForUi(): Long {
+    return Calendar.getInstance(Locale.CHINA).apply {
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
+}
+
+private fun maxDayOfMonth(year: Int, month: Int): Int {
+    return Calendar.getInstance(Locale.CHINA).apply {
+        set(Calendar.YEAR, year)
+        set(Calendar.MONTH, month - 1)
+        set(Calendar.DAY_OF_MONTH, 1)
+    }.getActualMaximum(Calendar.DAY_OF_MONTH)
+}
+
+@Composable
+private fun StoredImage(
+    imageUri: String,
+    modifier: Modifier = Modifier,
+    contentDescription: String?
+) {
+    val context = LocalContext.current
+    val imageBitmap = remember(imageUri) {
+        imageUri.takeIf { it.isNotBlank() }?.let { raw ->
+            runCatching {
+                context.contentResolver.openInputStream(Uri.parse(raw))?.use { input ->
+                    BitmapFactory.decodeStream(input)?.asImageBitmap()
+                }
+            }.getOrNull()
+        }
+    }
+
+    if (imageBitmap != null) {
+        Image(
+            bitmap = imageBitmap,
+            contentDescription = contentDescription,
+            modifier = modifier,
+            contentScale = ContentScale.Crop
+        )
     }
 }
 
@@ -1968,6 +3306,18 @@ private fun avatarFile(context: Context): File {
     val directory = File(context.filesDir, "profile")
     if (!directory.exists()) directory.mkdirs()
     return File(directory, "avatar.jpg")
+}
+
+private fun copySentenceImageFromUri(context: Context, source: Uri): String? {
+    return runCatching {
+        val directory = File(context.filesDir, "sentence_images")
+        if (!directory.exists()) directory.mkdirs()
+        val file = File(directory, "sentence_${System.currentTimeMillis()}.jpg")
+        context.contentResolver.openInputStream(source)?.use { input ->
+            FileOutputStream(file).use { output -> input.copyTo(output) }
+        }
+        Uri.fromFile(file).toString()
+    }.getOrNull()
 }
 
 @Composable

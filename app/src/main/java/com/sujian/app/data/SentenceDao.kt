@@ -9,11 +9,14 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface SentenceDao {
-    @Query("SELECT * FROM sentences WHERE isDraft = 0 ORDER BY isFavorite DESC, createdAt DESC")
+    @Query("SELECT * FROM sentences WHERE isDraft = 0 AND isDeleted = 0 ORDER BY isFavorite DESC, createdAt DESC")
     fun observeAll(): Flow<List<SentenceEntry>>
 
-    @Query("SELECT * FROM sentences WHERE isDraft = 1 ORDER BY updatedAt DESC, createdAt DESC")
+    @Query("SELECT * FROM sentences WHERE isDraft = 1 AND isDeleted = 0 ORDER BY updatedAt DESC, createdAt DESC")
     fun observeDrafts(): Flow<List<SentenceEntry>>
+
+    @Query("SELECT * FROM sentences WHERE isDeleted = 1 ORDER BY deletedAt DESC, updatedAt DESC")
+    fun observeTrash(): Flow<List<SentenceEntry>>
 
     @Insert
     suspend fun insert(entry: SentenceEntry): Long
@@ -23,4 +26,7 @@ interface SentenceDao {
 
     @Delete
     suspend fun delete(entry: SentenceEntry)
+
+    @Query("DELETE FROM sentences WHERE isDeleted = 1 AND deletedAt < :cutoff")
+    suspend fun deleteTrashOlderThan(cutoff: Long)
 }
