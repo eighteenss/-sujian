@@ -14,6 +14,15 @@ data class SentenceEntry(
     val sourceCategory: String = "",
     val note: String = "",
     val isFavorite: Boolean = false,
+    val isDraft: Boolean = false,
+    val imageUri: String = "",
+    val textAlign: String = "start",
+    val textIndent: Int = 0,
+    val textColor: String = "#24211E",
+    val textSize: Int = 18,
+    val isBold: Boolean = false,
+    val isItalic: Boolean = false,
+    val isUnderline: Boolean = false,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
 )

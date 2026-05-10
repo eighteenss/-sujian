@@ -3,19 +3,25 @@ package com.sujian.app.data
 import android.content.Context
 import android.os.Environment
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
+import org.json.JSONArray
+import org.json.JSONObject
 
 class SentenceRepository(
     private val dao: SentenceDao,
     private val context: Context
 ) {
     val entries = dao.observeAll()
+    val drafts = dao.observeDrafts()
     private val prefs = context.getSharedPreferences("sujian_backup", Context.MODE_PRIVATE)
+    private val profilePrefs = context.getSharedPreferences("sujian_profile", Context.MODE_PRIVATE)
 
     val defaultBackupPath: String
         get() = File(
@@ -31,6 +37,22 @@ class SentenceRepository(
         prefs.edit().putString("backup_path", path.trim().ifBlank { defaultBackupPath }).apply()
     }
 
+    fun getProfile(): UserProfile {
+        return UserProfile(
+            avatarUri = profilePrefs.getString("avatar_uri", null).orEmpty(),
+            username = profilePrefs.getString("username", null).orEmpty().ifBlank { "十八" },
+            tagline = profilePrefs.getString("tagline", null).orEmpty().ifBlank { "留下一部分自己，剩下的继续向前" }
+        )
+    }
+
+    fun setProfile(profile: UserProfile) {
+        profilePrefs.edit()
+            .putString("avatar_uri", profile.avatarUri.trim())
+            .putString("username", profile.username.trim().ifBlank { "十八" })
+            .putString("tagline", profile.tagline.trim().ifBlank { "留下一部分自己，剩下的继续向前" })
+            .apply()
+    }
+
     suspend fun save(
         current: SentenceEntry?,
         body: String,
@@ -39,7 +61,16 @@ class SentenceRepository(
         source: String,
         sourceCategory: String,
         note: String,
-        isFavorite: Boolean
+        isFavorite: Boolean,
+        isDraft: Boolean = false,
+        imageUri: String = "",
+        textAlign: String = "start",
+        textIndent: Int = 0,
+        textColor: String = "#24211E",
+        textSize: Int = 18,
+        isBold: Boolean = false,
+        isItalic: Boolean = false,
+        isUnderline: Boolean = false
     ) {
         val now = System.currentTimeMillis()
         if (current == null) {
@@ -52,6 +83,15 @@ class SentenceRepository(
                     sourceCategory = sourceCategory.trim(),
                     note = note.trim(),
                     isFavorite = isFavorite,
+                    isDraft = isDraft,
+                    imageUri = imageUri.trim(),
+                    textAlign = textAlign,
+                    textIndent = textIndent,
+                    textColor = textColor,
+                    textSize = textSize,
+                    isBold = isBold,
+                    isItalic = isItalic,
+                    isUnderline = isUnderline,
                     createdAt = now,
                     updatedAt = now
                 )
@@ -66,10 +106,62 @@ class SentenceRepository(
                     sourceCategory = sourceCategory.trim(),
                     note = note.trim(),
                     isFavorite = isFavorite,
-                    createdAt = now,
+                    isDraft = isDraft,
+                    imageUri = imageUri.trim(),
+                    textAlign = textAlign,
+                    textIndent = textIndent,
+                    textColor = textColor,
+                    textSize = textSize,
+                    isBold = isBold,
+                    isItalic = isItalic,
+                    isUnderline = isUnderline,
                     updatedAt = now
                 )
             )
+        }
+    }
+
+    suspend fun importBackup(path: String): Result<Int> {
+        return runCatching {
+            val file = File(path.trim())
+            require(file.exists()) { "找不到导入文件：${file.absolutePath}" }
+
+            val json = if (file.extension.equals("zip", ignoreCase = true)) {
+                readSentencesJsonFromZip(file)
+            } else {
+                file.readText(Charsets.UTF_8)
+            }
+            val array = JSONObject(json).optJSONArray("sentences") ?: JSONArray()
+            var count = 0
+            for (index in 0 until array.length()) {
+                val item = array.getJSONObject(index)
+                val body = item.optString("body").trim()
+                if (body.isBlank()) continue
+                dao.insert(
+                    SentenceEntry(
+                        body = body,
+                        tags = item.optString("tags").trim(),
+                        tagCategories = item.optString("tagCategories").trim(),
+                        source = item.optString("source").trim(),
+                        sourceCategory = item.optString("sourceCategory").trim(),
+                        note = item.optString("note").trim(),
+                        isFavorite = item.optBoolean("isFavorite", false),
+                        isDraft = item.optBoolean("isDraft", false),
+                        imageUri = item.optString("imageUri").trim(),
+                        textAlign = item.optString("textAlign", "start"),
+                        textIndent = item.optInt("textIndent", 0),
+                        textColor = item.optString("textColor", "#24211E"),
+                        textSize = item.optInt("textSize", 18),
+                        isBold = item.optBoolean("isBold", false),
+                        isItalic = item.optBoolean("isItalic", false),
+                        isUnderline = item.optBoolean("isUnderline", false),
+                        createdAt = item.optLong("createdAt", System.currentTimeMillis()),
+                        updatedAt = item.optLong("updatedAt", System.currentTimeMillis())
+                    )
+                )
+                count += 1
+            }
+            count
         }
     }
 
@@ -110,6 +202,12 @@ class SentenceRepository(
     }
 }
 
+data class UserProfile(
+    val avatarUri: String = "",
+    val username: String = "十八",
+    val tagline: String = "留下一部分自己，剩下的继续向前"
+)
+
 private fun List<SentenceEntry>.toBackupJson(): String {
     return joinToString(
         prefix = "{\n  \"version\": 1,\n  \"exportedAt\": ${System.currentTimeMillis()},\n  \"sentences\": [\n",
@@ -126,10 +224,33 @@ private fun List<SentenceEntry>.toBackupJson(): String {
       "sourceCategory": "${entry.sourceCategory.jsonEscape()}",
       "note": "${entry.note.jsonEscape()}",
       "isFavorite": ${entry.isFavorite},
+      "isDraft": ${entry.isDraft},
+      "imageUri": "${entry.imageUri.jsonEscape()}",
+      "textAlign": "${entry.textAlign.jsonEscape()}",
+      "textIndent": ${entry.textIndent},
+      "textColor": "${entry.textColor.jsonEscape()}",
+      "textSize": ${entry.textSize},
+      "isBold": ${entry.isBold},
+      "isItalic": ${entry.isItalic},
+      "isUnderline": ${entry.isUnderline},
       "createdAt": ${entry.createdAt},
       "updatedAt": ${entry.updatedAt}
     }""".trimEnd()
     }
+}
+
+private fun readSentencesJsonFromZip(file: File): String {
+    ZipInputStream(FileInputStream(file)).use { zip ->
+        var entry: ZipEntry? = zip.nextEntry
+        while (entry != null) {
+            if (!entry.isDirectory && entry.name == "sentences.json") {
+                return zip.readBytes().toString(Charsets.UTF_8)
+            }
+            zip.closeEntry()
+            entry = zip.nextEntry
+        }
+    }
+    error("压缩包中没有 sentences.json")
 }
 
 private fun String.jsonEscape(): String {

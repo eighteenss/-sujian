@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.sujian.app.data.SentenceEntry
 import com.sujian.app.data.SentenceRepository
+import com.sujian.app.data.UserProfile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -20,7 +21,9 @@ enum class SearchScope(val label: String) {
     Body("正文"),
     Tags("标签"),
     Source("来源"),
-    Note("备注")
+    Note("备注"),
+    Untagged("无标签"),
+    NoSource("无来源")
 }
 
 data class TagItem(
@@ -36,10 +39,18 @@ data class SourceItem(
 data class EditorState(
     val editing: SentenceEntry? = null,
     val body: String = "",
+    val imageUri: String = "",
     val selectedTags: List<TagItem> = emptyList(),
     val source: SourceItem? = null,
     val note: String = "",
-    val isFavorite: Boolean = false
+    val isFavorite: Boolean = false,
+    val textAlign: String = "start",
+    val textIndent: Int = 0,
+    val textColor: String = "#24211E",
+    val textSize: Int = 18,
+    val isBold: Boolean = false,
+    val isItalic: Boolean = false,
+    val isUnderline: Boolean = false
 ) {
     val canSave: Boolean get() = body.isNotBlank()
     val characterCount: Int get() = body.length
@@ -47,6 +58,7 @@ data class EditorState(
 
 data class SuJianUiState(
     val allEntries: List<SentenceEntry> = emptyList(),
+    val drafts: List<SentenceEntry> = emptyList(),
     val entries: List<SentenceEntry> = emptyList(),
     val query: String = "",
     val searchScope: SearchScope = SearchScope.All,
@@ -55,7 +67,9 @@ data class SuJianUiState(
     val tagOptions: List<TagItem> = defaultTagOptions,
     val sourceOptions: List<SourceItem> = defaultSourceOptions,
     val backupPath: String = "",
-    val backupStatus: BackupStatus? = null
+    val profile: UserProfile = UserProfile(),
+    val backupStatus: BackupStatus? = null,
+    val importStatus: ImportStatus? = null
 )
 
 sealed interface BackupStatus {
@@ -64,45 +78,73 @@ sealed interface BackupStatus {
     data class Error(val message: String) : BackupStatus
 }
 
+sealed interface ImportStatus {
+    data object Running : ImportStatus
+    data class Success(val count: Int) : ImportStatus
+    data class Error(val message: String) : ImportStatus
+}
+
+private data class StoredEntries(
+    val entries: List<SentenceEntry>,
+    val drafts: List<SentenceEntry>
+)
+
 class SuJianViewModel(private val repository: SentenceRepository) : ViewModel() {
     private val query = MutableStateFlow("")
     private val searchScope = MutableStateFlow(SearchScope.All)
     private val favoritesOnly = MutableStateFlow(false)
     private val editor = MutableStateFlow<EditorState?>(null)
     private val backupPath = MutableStateFlow(repository.getBackupPath())
+    private val profile = MutableStateFlow(repository.getProfile())
     private val backupStatus = MutableStateFlow<BackupStatus?>(null)
+    private val importStatus = MutableStateFlow<ImportStatus?>(null)
+
+    // 发布内容和草稿分开观察：首页统计只使用已发布句子，草稿箱只消费 drafts。
+    private val storedEntries = combine(
+        repository.entries,
+        repository.drafts
+    ) { entries, drafts ->
+        StoredEntries(entries = entries, drafts = drafts)
+    }
 
     private val contentState = combine(
-        repository.entries,
+        storedEntries,
         query,
         searchScope,
         favoritesOnly,
         editor
-    ) { entries, search, scope, onlyFavorites, editorState ->
-        val filtered = entries.filter { entry ->
+    ) { stored, search, scope, onlyFavorites, editorState ->
+        val filtered = stored.entries.filter { entry ->
             val matchesFavorite = !onlyFavorites || entry.isFavorite
-            val matchesQuery = search.isBlank() || entry.matchesSearch(search, scope)
+            val matchesQuery = if (scope in listOf(SearchScope.Untagged, SearchScope.NoSource)) {
+                entry.matchesSearch(search, scope)
+            } else {
+                search.isBlank() || entry.matchesSearch(search, scope)
+            }
             matchesFavorite && matchesQuery
         }
 
         SuJianUiState(
-            allEntries = entries,
+            allEntries = stored.entries,
+            drafts = stored.drafts,
             entries = filtered,
             query = search,
             searchScope = scope,
             favoritesOnly = onlyFavorites,
             editor = editorState,
-            tagOptions = entries.extractTagOptions(),
-            sourceOptions = entries.extractSourceOptions()
+            tagOptions = stored.entries.extractTagOptions(),
+            sourceOptions = stored.entries.extractSourceOptions()
         )
     }
 
     val uiState: StateFlow<SuJianUiState> = combine(
         contentState,
         backupPath,
-        backupStatus
-    ) { state, path, status ->
-        state.copy(backupPath = path, backupStatus = status)
+        profile,
+        backupStatus,
+        importStatus
+    ) { state, path, profileState, backup, imported ->
+        state.copy(backupPath = path, profile = profileState, backupStatus = backup, importStatus = imported)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SuJianUiState())
 
     fun setQuery(value: String) {
@@ -111,6 +153,30 @@ class SuJianViewModel(private val repository: SentenceRepository) : ViewModel() 
 
     fun setSearchScope(value: SearchScope) {
         searchScope.value = value
+    }
+
+    fun filterByTagCategory(category: String) {
+        query.value = category
+        searchScope.value = SearchScope.Tags
+        favoritesOnly.value = false
+    }
+
+    fun filterUntagged() {
+        query.value = ""
+        searchScope.value = SearchScope.Untagged
+        favoritesOnly.value = false
+    }
+
+    fun filterNoSource() {
+        query.value = ""
+        searchScope.value = SearchScope.NoSource
+        favoritesOnly.value = false
+    }
+
+    fun filterBySourceCategory(category: String) {
+        query.value = category
+        searchScope.value = SearchScope.Source
+        favoritesOnly.value = false
     }
 
     fun toggleFavoritesOnly() {
@@ -125,12 +191,20 @@ class SuJianViewModel(private val repository: SentenceRepository) : ViewModel() 
         editor.value = EditorState(
             editing = entry,
             body = entry.body,
+            imageUri = entry.imageUri,
             selectedTags = parseTags(entry.tags, entry.tagCategories),
             source = entry.source.takeIf { it.isNotBlank() }?.let {
                 SourceItem(name = it, category = entry.sourceCategory.ifBlank { "摘抄" })
             },
             note = entry.note,
-            isFavorite = entry.isFavorite
+            isFavorite = entry.isFavorite,
+            textAlign = entry.textAlign,
+            textIndent = entry.textIndent,
+            textColor = entry.textColor,
+            textSize = entry.textSize,
+            isBold = entry.isBold,
+            isItalic = entry.isItalic,
+            isUnderline = entry.isUnderline
         )
     }
 
@@ -155,7 +229,44 @@ class SuJianViewModel(private val repository: SentenceRepository) : ViewModel() 
                 source = current.source?.name.orEmpty(),
                 sourceCategory = current.source?.category.orEmpty(),
                 note = current.note,
-                isFavorite = current.isFavorite
+                isFavorite = current.isFavorite,
+                isDraft = false,
+                imageUri = current.imageUri,
+                textAlign = current.textAlign,
+                textIndent = current.textIndent,
+                textColor = current.textColor,
+                textSize = current.textSize,
+                isBold = current.isBold,
+                isItalic = current.isItalic,
+                isUnderline = current.isUnderline
+            )
+            editor.value = null
+        }
+    }
+
+    fun saveDraft() {
+        val current = editor.value ?: return
+        if (!current.canSave) return
+
+        viewModelScope.launch {
+            repository.save(
+                current = current.editing,
+                body = current.body,
+                tags = current.selectedTags.joinToString(",") { it.name },
+                tagCategories = current.selectedTags.joinToString("|") { "${it.name}=${it.category}" },
+                source = current.source?.name.orEmpty(),
+                sourceCategory = current.source?.category.orEmpty(),
+                note = current.note,
+                isFavorite = current.isFavorite,
+                isDraft = true,
+                imageUri = current.imageUri,
+                textAlign = current.textAlign,
+                textIndent = current.textIndent,
+                textColor = current.textColor,
+                textSize = current.textSize,
+                isBold = current.isBold,
+                isItalic = current.isItalic,
+                isUnderline = current.isUnderline
             )
             editor.value = null
         }
@@ -178,6 +289,11 @@ class SuJianViewModel(private val repository: SentenceRepository) : ViewModel() 
         backupPath.value = repository.getBackupPath()
     }
 
+    fun setProfile(value: UserProfile) {
+        repository.setProfile(value)
+        profile.value = repository.getProfile()
+    }
+
     fun createBackup(entries: List<SentenceEntry>) {
         if (backupStatus.value == BackupStatus.Running) return
         backupStatus.value = BackupStatus.Running
@@ -194,6 +310,24 @@ class SuJianViewModel(private val repository: SentenceRepository) : ViewModel() 
 
     fun clearBackupStatus() {
         backupStatus.value = null
+    }
+
+    fun importBackup(path: String) {
+        if (importStatus.value == ImportStatus.Running) return
+        importStatus.value = ImportStatus.Running
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                repository.importBackup(path)
+            }
+            importStatus.value = result.fold(
+                onSuccess = { ImportStatus.Success(it) },
+                onFailure = { ImportStatus.Error(it.message ?: "导入失败") }
+            )
+        }
+    }
+
+    fun clearImportStatus() {
+        importStatus.value = null
     }
 }
 
@@ -268,6 +402,8 @@ private fun SentenceEntry.matchesSearch(search: String, scope: SearchScope): Boo
         SearchScope.Tags -> tags.hasSearch() || tagCategories.hasSearch()
         SearchScope.Source -> source.hasSearch() || sourceCategory.hasSearch()
         SearchScope.Note -> note.hasSearch()
+        SearchScope.Untagged -> splitTags(tags).isEmpty()
+        SearchScope.NoSource -> source.isBlank()
     }
 }
 

@@ -1,7 +1,15 @@
 package com.sujian.app.ui
 
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -32,6 +40,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.CalendarToday
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
@@ -48,6 +57,7 @@ import androidx.compose.material.icons.filled.Label
 import androidx.compose.material.icons.filled.LibraryBooks
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shuffle
@@ -90,11 +100,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sujian.app.data.SentenceEntry
+import com.sujian.app.data.UserProfile
+import java.io.File
+import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -131,6 +147,7 @@ fun SuJianApp(viewModel: SuJianViewModel) {
             onDelete = viewModel::delete,
             onBackup = viewModel::createBackup,
             onBackupPathChange = viewModel::setBackupPath,
+            onProfileSave = viewModel::setProfile,
             onClearBackupStatus = viewModel::clearBackupStatus
         )
     }
@@ -141,6 +158,7 @@ private enum class MainPage {
     Mine,
     Drafts,
     Settings,
+    AccountSettings,
     Backup,
     BackupPath
 }
@@ -159,6 +177,7 @@ private fun SuJianScreen(
     onDelete: (SentenceEntry) -> Unit,
     onBackup: (List<SentenceEntry>) -> Unit,
     onBackupPathChange: (String) -> Unit,
+    onProfileSave: (UserProfile) -> Unit,
     onClearBackupStatus: () -> Unit
 ) {
     Scaffold(
@@ -177,7 +196,7 @@ private fun SuJianScreen(
                     label = { Text("＋") }
                 )
                 NavigationBarItem(
-                    selected = currentPage in listOf(MainPage.Mine, MainPage.Drafts, MainPage.Settings, MainPage.Backup, MainPage.BackupPath),
+                    selected = currentPage in listOf(MainPage.Mine, MainPage.Drafts, MainPage.Settings, MainPage.AccountSettings, MainPage.Backup, MainPage.BackupPath),
                     onClick = { onNavigate(MainPage.Mine) },
                     icon = { Icon(Icons.Default.Person, contentDescription = null) },
                     label = { Text("我的") }
@@ -199,6 +218,7 @@ private fun SuJianScreen(
             )
             MainPage.Mine -> MineScreen(
                 entries = uiState.allEntries,
+                profile = uiState.profile,
                 modifier = Modifier.padding(padding),
                 onDraftsClick = { onNavigate(MainPage.Drafts) },
                 onSettingsClick = { onNavigate(MainPage.Settings) }
@@ -213,8 +233,15 @@ private fun SuJianScreen(
                 modifier = Modifier.padding(padding),
                 backupPath = uiState.backupPath,
                 onBack = { onNavigate(MainPage.Mine) },
+                onAccountClick = { onNavigate(MainPage.AccountSettings) },
                 onBackupClick = { onNavigate(MainPage.Backup) },
                 onBackupPathClick = { onNavigate(MainPage.BackupPath) }
+            )
+            MainPage.AccountSettings -> AccountSettingsScreen(
+                modifier = Modifier.padding(padding),
+                profile = uiState.profile,
+                onBack = { onNavigate(MainPage.Settings) },
+                onSave = onProfileSave
             )
             MainPage.Backup -> BackupScreen(
                 modifier = Modifier.padding(padding),
@@ -466,6 +493,7 @@ private fun SourceStatisticsSection(entries: List<SentenceEntry>) {
 @Composable
 private fun MineScreen(
     entries: List<SentenceEntry>,
+    profile: UserProfile,
     modifier: Modifier = Modifier,
     onDraftsClick: () -> Unit,
     onSettingsClick: () -> Unit
@@ -490,12 +518,12 @@ private fun MineScreen(
                         .background(MaterialTheme.colorScheme.surfaceVariant),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("素", style = MaterialTheme.typography.headlineLarge, color = MaterialTheme.colorScheme.primary)
+                    ProfileAvatar(profile.avatarUri, modifier = Modifier.fillMaxSize())
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("十八", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                    Text(profile.username, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
                     Text(
-                        "留下一部分自己，剩下的继续向前",
+                        profile.tagline,
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -558,6 +586,7 @@ private fun SettingsScreen(
     modifier: Modifier = Modifier,
     backupPath: String,
     onBack: () -> Unit,
+    onAccountClick: () -> Unit,
     onBackupClick: () -> Unit,
     onBackupPathClick: () -> Unit
 ) {
@@ -585,12 +614,164 @@ private fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             item {
+                SectionCard(title = "基础设置") {
+                    MenuRow(Icons.Default.Person, "账号设置", "头像、用户名和个性标签", onClick = onAccountClick)
+                }
+            }
+            item {
                 SectionCard(title = "数据") {
                     MenuRow(Icons.Default.LibraryBooks, "数据备份", "按月份和属性筛选后保存 zip", onClick = onBackupClick)
                     MenuRow(Icons.Default.Settings, "备份路径设置", backupPath, onClick = onBackupPathClick)
                 }
             }
         }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AccountSettingsScreen(
+    modifier: Modifier = Modifier,
+    profile: UserProfile,
+    onBack: () -> Unit,
+    onSave: (UserProfile) -> Unit
+) {
+    val context = LocalContext.current
+    var avatarUri by remember(profile) { mutableStateOf(profile.avatarUri) }
+    var username by remember(profile) { mutableStateOf(profile.username) }
+    var tagline by remember(profile) { mutableStateOf(profile.tagline) }
+    var showAvatarPicker by remember { mutableStateOf(false) }
+    val galleryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) avatarUri = copyAvatarFromUri(context, uri).orEmpty()
+    }
+    val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicturePreview()) { bitmap ->
+        if (bitmap != null) avatarUri = saveAvatarBitmap(context, bitmap).orEmpty()
+    }
+
+    Scaffold(
+        modifier = modifier,
+        topBar = {
+            TopAppBar(
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.Default.ArrowBack, contentDescription = "返回")
+                    }
+                },
+                title = { Text("账号设置") },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
+            )
+        },
+        containerColor = MaterialTheme.colorScheme.background
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(horizontal = 16.dp),
+            contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            item {
+                SectionCard(title = "个人资料") {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .size(84.dp)
+                                .clip(RoundedCornerShape(42.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            ProfileAvatar(avatarUri, modifier = Modifier.fillMaxSize())
+                        }
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(username.ifBlank { "十八" }, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text(
+                                tagline.ifBlank { "留下一部分自己，剩下的继续向前" },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            OutlinedButton(onClick = { showAvatarPicker = true }, shape = RoundedCornerShape(8.dp)) {
+                                Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("更换头像")
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                SectionCard(title = "账号信息") {
+                    OutlinedTextField(
+                        value = username,
+                        onValueChange = { username = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("用户名") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(8.dp)
+                    )
+                    OutlinedTextField(
+                        value = tagline,
+                        onValueChange = { tagline = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("个性标签") },
+                        minLines = 2,
+                        shape = RoundedCornerShape(8.dp)
+                    )
+                    Button(
+                        onClick = {
+                            onSave(UserProfile(avatarUri = avatarUri, username = username, tagline = tagline))
+                            onBack()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text("保存")
+                    }
+                }
+            }
+        }
+    }
+
+    if (showAvatarPicker) {
+        AlertDialog(
+            onDismissRequest = { showAvatarPicker = false },
+            title = { Text("设置头像") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            showAvatarPicker = false
+                            galleryLauncher.launch("image/*")
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Icon(Icons.Default.PhotoLibrary, contentDescription = null)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("从相册选取")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            showAvatarPicker = false
+                            cameraLauncher.launch(null)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Icon(Icons.Default.CameraAlt, contentDescription = null)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("调用相机拍摄")
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showAvatarPicker = false }) {
+                    Text("取消")
+                }
+            }
+        )
     }
 }
 
@@ -1734,6 +1915,59 @@ private fun SentenceCard(
             }
         }
     }
+}
+
+@Composable
+private fun ProfileAvatar(avatarUri: String, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val imageBitmap = remember(avatarUri) {
+        avatarUri.takeIf { it.isNotBlank() }?.let { raw ->
+            runCatching {
+                context.contentResolver.openInputStream(Uri.parse(raw))?.use { input ->
+                    BitmapFactory.decodeStream(input)?.asImageBitmap()
+                }
+            }.getOrNull()
+        }
+    }
+
+    if (imageBitmap != null) {
+        Image(
+            bitmap = imageBitmap,
+            contentDescription = "头像",
+            modifier = modifier,
+            contentScale = ContentScale.Crop
+        )
+    } else {
+        Box(modifier = modifier, contentAlignment = Alignment.Center) {
+            Text("素", style = MaterialTheme.typography.headlineLarge, color = MaterialTheme.colorScheme.primary)
+        }
+    }
+}
+
+private fun copyAvatarFromUri(context: Context, source: Uri): String? {
+    return runCatching {
+        val file = avatarFile(context)
+        context.contentResolver.openInputStream(source)?.use { input ->
+            FileOutputStream(file).use { output -> input.copyTo(output) }
+        }
+        Uri.fromFile(file).toString()
+    }.getOrNull()
+}
+
+private fun saveAvatarBitmap(context: Context, bitmap: Bitmap): String? {
+    return runCatching {
+        val file = avatarFile(context)
+        FileOutputStream(file).use { output ->
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 92, output)
+        }
+        Uri.fromFile(file).toString()
+    }.getOrNull()
+}
+
+private fun avatarFile(context: Context): File {
+    val directory = File(context.filesDir, "profile")
+    if (!directory.exists()) directory.mkdirs()
+    return File(directory, "avatar.jpg")
 }
 
 @Composable
