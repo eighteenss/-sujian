@@ -17,11 +17,14 @@ import org.json.JSONObject
 
 class SentenceRepository(
     private val dao: SentenceDao,
+    private val albumDao: AlbumDao,
     private val context: Context
 ) {
     val entries = dao.observeAll()
     val drafts = dao.observeDrafts()
     val trash = dao.observeTrash()
+    val albums = albumDao.observeAlbums()
+    val albumRefs = albumDao.observeAlbumRefs()
     private val prefs = context.getSharedPreferences("sujian_backup", Context.MODE_PRIVATE)
     private val profilePrefs = context.getSharedPreferences("sujian_profile", Context.MODE_PRIVATE)
 
@@ -77,9 +80,9 @@ class SentenceRepository(
         isBold: Boolean = false,
         isItalic: Boolean = false,
         isUnderline: Boolean = false
-    ) {
+    ): Long {
         val now = System.currentTimeMillis()
-        if (current == null) {
+        return if (current == null) {
             dao.insert(
                 SentenceEntry(
                     body = body.trim(),
@@ -124,6 +127,7 @@ class SentenceRepository(
                     updatedAt = now
                 )
             )
+            current.id
         }
     }
 
@@ -183,11 +187,49 @@ class SentenceRepository(
     }
 
     suspend fun deletePermanently(entry: SentenceEntry) {
+        albumDao.removeSentenceFromAllAlbums(entry.id)
         dao.delete(entry)
     }
 
     suspend fun emptyTrash(entries: List<SentenceEntry>) {
-        entries.forEach { dao.delete(it) }
+        entries.forEach {
+            albumDao.removeSentenceFromAllAlbums(it.id)
+            dao.delete(it)
+        }
+    }
+
+    suspend fun createAlbum(name: String) {
+        val value = name.trim()
+        if (value.isBlank()) return
+        val now = System.currentTimeMillis()
+        albumDao.insertAlbum(AlbumEntry(name = value, createdAt = now, updatedAt = now))
+    }
+
+    suspend fun renameAlbum(album: AlbumEntry, name: String) {
+        val value = name.trim()
+        if (value.isBlank()) return
+        albumDao.updateAlbum(album.copy(name = value, updatedAt = System.currentTimeMillis()))
+    }
+
+    suspend fun deleteAlbum(album: AlbumEntry) {
+        albumDao.deleteRefsForAlbum(album.id)
+        albumDao.deleteAlbum(album.id)
+    }
+
+    suspend fun addSentenceToAlbum(albumId: Long, sentenceId: Long) {
+        if (albumId <= 0L || sentenceId <= 0L) return
+        albumDao.addSentenceToAlbum(AlbumSentenceCrossRef(albumId = albumId, sentenceId = sentenceId))
+    }
+
+    suspend fun removeSentenceFromAlbum(albumId: Long, sentenceId: Long) {
+        if (albumId <= 0L || sentenceId <= 0L) return
+        albumDao.removeSentenceFromAlbum(albumId, sentenceId)
+    }
+
+    suspend fun moveSentenceToAlbum(fromAlbumId: Long, toAlbumId: Long, sentenceId: Long) {
+        if (fromAlbumId <= 0L || toAlbumId <= 0L || sentenceId <= 0L || fromAlbumId == toAlbumId) return
+        albumDao.removeSentenceFromAlbum(fromAlbumId, sentenceId)
+        albumDao.addSentenceToAlbum(AlbumSentenceCrossRef(albumId = toAlbumId, sentenceId = sentenceId))
     }
 
     suspend fun cleanupExpiredTrash() {

@@ -120,6 +120,8 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.sujian.app.data.AlbumEntry
+import com.sujian.app.data.AlbumSentenceCrossRef
 import com.sujian.app.data.SentenceEntry
 import com.sujian.app.data.UserProfile
 import com.sujian.app.data.DefaultGender
@@ -139,15 +141,18 @@ fun SuJianApp(viewModel: SuJianViewModel) {
     val uiState by viewModel.uiState.collectAsState()
     val editorState = uiState.editor
     var currentPage by remember { mutableStateOf(MainPage.Home) }
+    var currentAlbumId by remember { mutableStateOf<Long?>(null) }
 
     if (editorState != null) {
         PublishScreen(
             state = editorState,
             tagOptions = uiState.tagOptions,
             sourceOptions = uiState.sourceOptions,
+            albums = uiState.albums,
             onChange = viewModel::updateEditor,
             onBack = viewModel::dismissEditor,
             onSaveDraft = viewModel::saveDraft,
+            onCreateAlbum = viewModel::createAlbum,
             onPublish = viewModel::saveEditor
         )
     } else {
@@ -167,13 +172,26 @@ fun SuJianApp(viewModel: SuJianViewModel) {
             onBackup = viewModel::createBackup,
             onBackupPathChange = viewModel::setBackupPath,
             onProfileSave = viewModel::setProfile,
-            onClearBackupStatus = viewModel::clearBackupStatus
+            onClearBackupStatus = viewModel::clearBackupStatus,
+            onOpenAlbum = { album ->
+                currentAlbumId = album.id
+                currentPage = MainPage.AlbumDetail
+            },
+            currentAlbumId = currentAlbumId,
+            onCreateAlbum = viewModel::createAlbum,
+            onRenameAlbum = viewModel::renameAlbum,
+            onDeleteAlbum = viewModel::deleteAlbum,
+            onAddSentenceToAlbum = viewModel::addSentenceToAlbum,
+            onRemoveSentenceFromAlbum = viewModel::removeSentenceFromAlbum,
+            onMoveSentenceToAlbum = viewModel::moveSentenceToAlbum
         )
     }
 }
 
 private enum class MainPage {
     Home,
+    Sentences,
+    AlbumDetail,
     Mine,
     Drafts,
     Trash,
@@ -211,7 +229,15 @@ private fun SuJianScreen(
     onBackup: (List<SentenceEntry>) -> Unit,
     onBackupPathChange: (String) -> Unit,
     onProfileSave: (UserProfile) -> Unit,
-    onClearBackupStatus: () -> Unit
+    onClearBackupStatus: () -> Unit,
+    onOpenAlbum: (AlbumEntry) -> Unit,
+    currentAlbumId: Long?,
+    onCreateAlbum: (String) -> Unit,
+    onRenameAlbum: (AlbumEntry, String) -> Unit,
+    onDeleteAlbum: (AlbumEntry) -> Unit,
+    onAddSentenceToAlbum: (Long, Long) -> Unit,
+    onRemoveSentenceFromAlbum: (Long, Long) -> Unit,
+    onMoveSentenceToAlbum: (Long, Long, Long) -> Unit
 ) {
     Scaffold(
         bottomBar = {
@@ -223,13 +249,19 @@ private fun SuJianScreen(
                     label = { Text("首页") }
                 )
                 NavigationBarItem(
+                    selected = currentPage == MainPage.Sentences || currentPage == MainPage.AlbumDetail,
+                    onClick = { onNavigate(MainPage.Sentences) },
+                    icon = { Icon(Icons.Default.LibraryBooks, contentDescription = null) },
+                    label = { Text("句子") }
+                )
+                NavigationBarItem(
                     selected = false,
                     onClick = onCreate,
                     icon = { Icon(Icons.Default.Add, contentDescription = null) },
                     label = { Text("＋") }
                 )
                 NavigationBarItem(
-                    selected = currentPage != MainPage.Home,
+                    selected = currentPage != MainPage.Home && currentPage != MainPage.Sentences && currentPage != MainPage.AlbumDetail,
                     onClick = { onNavigate(MainPage.Mine) },
                     icon = { Icon(Icons.Default.Person, contentDescription = null) },
                     label = { Text("我的") }
@@ -249,6 +281,43 @@ private fun SuJianScreen(
                 onToggleFavorite = onToggleFavorite,
                 onDelete = onDelete
             )
+            MainPage.Sentences -> SentenceManagementScreen(
+                uiState = uiState,
+                modifier = Modifier.padding(padding),
+                onAlbumClick = onOpenAlbum,
+                onCreateAlbum = onCreateAlbum
+            )
+            MainPage.AlbumDetail -> {
+                val album = uiState.albums.firstOrNull { it.id == currentAlbumId }
+                if (album == null) {
+                    SentenceManagementScreen(
+                        uiState = uiState,
+                        modifier = Modifier.padding(padding),
+                        onAlbumClick = onOpenAlbum,
+                        onCreateAlbum = onCreateAlbum
+                    )
+                } else {
+                    AlbumDetailScreen(
+                        album = album,
+                        entries = uiState.allEntries,
+                        albums = uiState.albums,
+                        albumRefs = uiState.albumRefs,
+                        modifier = Modifier.padding(padding),
+                        onBack = { onNavigate(MainPage.Sentences) },
+                        onRenameAlbum = onRenameAlbum,
+                        onDeleteAlbum = {
+                            onDeleteAlbum(album)
+                            onNavigate(MainPage.Sentences)
+                        },
+                        onAddSentence = onAddSentenceToAlbum,
+                        onRemoveSentence = onRemoveSentenceFromAlbum,
+                        onMoveSentence = onMoveSentenceToAlbum,
+                        onEdit = onEdit,
+                        onToggleFavorite = onToggleFavorite,
+                        onDelete = onDelete
+                    )
+                }
+            }
             MainPage.Mine -> MineScreen(
                 entries = uiState.allEntries,
                 profile = uiState.profile,
@@ -405,14 +474,6 @@ private fun HomeScreen(
 
         item {
             FavoriteCarousel(entries = uiState.allEntries.filter { it.isFavorite }.take(6))
-        }
-
-        item {
-            TagStatisticsSection(entries = uiState.allEntries)
-        }
-
-        item {
-            SourceStatisticsSection(entries = uiState.allEntries)
         }
 
         item {
@@ -597,6 +658,482 @@ private fun SourceStatisticsSection(entries: List<SentenceEntry>) {
                     color = statColors[index % statColors.size]
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun SentenceManagementScreen(
+    uiState: SuJianUiState,
+    modifier: Modifier = Modifier,
+    onAlbumClick: (AlbumEntry) -> Unit,
+    onCreateAlbum: (String) -> Unit
+) {
+    var showCreateDialog by remember { mutableStateOf(false) }
+
+    if (showCreateDialog) {
+        AlbumNameDialog(
+            title = "新建专辑",
+            initialName = "",
+            confirmText = "保存",
+            onDismiss = { showCreateDialog = false },
+            onConfirm = { name ->
+                onCreateAlbum(name)
+                showCreateDialog = false
+            }
+        )
+    }
+
+    LazyColumn(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp),
+        contentPadding = PaddingValues(top = 20.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("句子", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    "统计、专辑和句子归档都在这里管理",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        item { TagStatisticsSection(entries = uiState.allEntries) }
+        item { SourceStatisticsSection(entries = uiState.allEntries) }
+        item {
+            AlbumsSection(
+                summaries = uiState.albumSummaries,
+                onCreate = { showCreateDialog = true },
+                onAlbumClick = onAlbumClick
+            )
+        }
+    }
+}
+
+@Composable
+private fun AlbumsSection(
+    summaries: List<AlbumSummary>,
+    onCreate: () -> Unit,
+    onAlbumClick: (AlbumEntry) -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(8.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.surfaceVariant)
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.LibraryBooks, contentDescription = null)
+                Text(
+                    "我的专辑",
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(start = 8.dp),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                IconButton(onClick = onCreate) {
+                    Icon(Icons.Default.Add, contentDescription = "新建专辑")
+                }
+            }
+
+            if (summaries.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(96.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(MaterialTheme.colorScheme.background),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("还没有专辑", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    summaries.forEach { summary ->
+                        AlbumRow(summary = summary, onClick = { onAlbumClick(summary.album) })
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AlbumRow(summary: AlbumSummary, onClick: () -> Unit) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(8.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.background),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.surfaceVariant)
+    ) {
+        Row(
+            modifier = Modifier.padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Icon(Icons.Default.LibraryBooks, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(summary.album.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "${summary.sentenceCount} 条句子",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Icon(Icons.Default.ChevronRight, contentDescription = null)
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AlbumDetailScreen(
+    album: AlbumEntry,
+    entries: List<SentenceEntry>,
+    albums: List<AlbumEntry>,
+    albumRefs: List<AlbumSentenceCrossRef>,
+    modifier: Modifier = Modifier,
+    onBack: () -> Unit,
+    onRenameAlbum: (AlbumEntry, String) -> Unit,
+    onDeleteAlbum: () -> Unit,
+    onAddSentence: (Long, Long) -> Unit,
+    onRemoveSentence: (Long, Long) -> Unit,
+    onMoveSentence: (Long, Long, Long) -> Unit,
+    onEdit: (SentenceEntry) -> Unit,
+    onToggleFavorite: (SentenceEntry) -> Unit,
+    onDelete: (SentenceEntry) -> Unit
+) {
+    var showRenameDialog by remember(album.id, album.name) { mutableStateOf(false) }
+    var showDeleteConfirm by remember(album.id) { mutableStateOf(false) }
+    var showAddDialog by remember(album.id) { mutableStateOf(false) }
+    var movingEntry by remember(album.id) { mutableStateOf<SentenceEntry?>(null) }
+
+    val sentenceIds = remember(album.id, albumRefs) {
+        albumRefs.filter { it.albumId == album.id }.map { it.sentenceId }.toSet()
+    }
+    val albumEntries = remember(entries, sentenceIds) { entries.filter { it.id in sentenceIds } }
+
+    if (showRenameDialog) {
+        AlbumNameDialog(
+            title = "编辑专辑名称",
+            initialName = album.name,
+            confirmText = "保存",
+            onDismiss = { showRenameDialog = false },
+            onConfirm = { name ->
+                onRenameAlbum(album, name)
+                showRenameDialog = false
+            }
+        )
+    }
+
+    if (showDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            title = { Text("删除专辑？") },
+            text = { Text("只会删除专辑和归档关系，不会删除句子本身。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showDeleteConfirm = false
+                    onDeleteAlbum()
+                }) { Text("删除") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) { Text("取消") }
+            }
+        )
+    }
+
+    if (showAddDialog) {
+        AddSentencesToAlbumDialog(
+            album = album,
+            entries = entries,
+            selectedIds = sentenceIds,
+            onDismiss = { showAddDialog = false },
+            onAdd = { sentenceId -> onAddSentence(album.id, sentenceId) }
+        )
+    }
+
+    movingEntry?.let { entry ->
+        MoveSentenceDialog(
+            entry = entry,
+            currentAlbum = album,
+            albums = albums,
+            onDismiss = { movingEntry = null },
+            onMove = { targetAlbum ->
+                onMoveSentence(album.id, targetAlbum.id, entry.id)
+                movingEntry = null
+            }
+        )
+    }
+
+    Scaffold(
+        modifier = modifier,
+        topBar = {
+            TopAppBar(
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.Default.ArrowBack, contentDescription = "返回")
+                    }
+                },
+                title = { Text(album.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                actions = {
+                    IconButton(onClick = { showRenameDialog = true }) {
+                        Icon(Icons.Default.Edit, contentDescription = "编辑专辑")
+                    }
+                    IconButton(onClick = { showDeleteConfirm = true }) {
+                        Icon(Icons.Default.Delete, contentDescription = "删除专辑")
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
+            )
+        },
+        containerColor = MaterialTheme.colorScheme.background
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(horizontal = 16.dp),
+            contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item {
+                SectionCard(title = "专辑设置") {
+                    Text(
+                        "当前专辑共 ${albumEntries.size} 条句子，可从本地句子库加入，也可以移出或移动到其他专辑。",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Button(
+                        onClick = { showAddDialog = true },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("加入句子")
+                    }
+                }
+            }
+
+            if (albumEntries.isEmpty()) {
+                item {
+                    EmptyState(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(180.dp),
+                        hasQuery = false
+                    )
+                }
+            } else {
+                items(albumEntries, key = { it.id }) { entry ->
+                    AlbumSentenceCard(
+                        entry = entry,
+                        canMove = albums.any { it.id != album.id },
+                        onEdit = { onEdit(entry) },
+                        onToggleFavorite = { onToggleFavorite(entry) },
+                        onDelete = { onDelete(entry) },
+                        onRemove = { onRemoveSentence(album.id, entry.id) },
+                        onMove = { movingEntry = entry }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AlbumSentenceCard(
+    entry: SentenceEntry,
+    canMove: Boolean,
+    onEdit: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onDelete: () -> Unit,
+    onRemove: () -> Unit,
+    onMove: () -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SentenceCard(entry = entry, onEdit = onEdit, onToggleFavorite = onToggleFavorite, onDelete = onDelete)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = onRemove,
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(8.dp)
+            ) {
+                Text("移出专辑")
+            }
+            OutlinedButton(
+                onClick = onMove,
+                enabled = canMove,
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(8.dp)
+            ) {
+                Text("移动到")
+            }
+        }
+    }
+}
+
+@Composable
+private fun AlbumNameDialog(
+    title: String,
+    initialName: String,
+    confirmText: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    var name by remember(initialName) { mutableStateOf(initialName) }
+    val trimmed = name.trim()
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it.take(24) },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("专辑名称") },
+                singleLine = true
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(trimmed) }, enabled = trimmed.isNotBlank()) {
+                Text(confirmText)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        }
+    )
+}
+
+@Composable
+private fun AddSentencesToAlbumDialog(
+    album: AlbumEntry,
+    entries: List<SentenceEntry>,
+    selectedIds: Set<Long>,
+    onDismiss: () -> Unit,
+    onAdd: (Long) -> Unit
+) {
+    var query by remember(album.id) { mutableStateOf("") }
+    val filtered = remember(entries, selectedIds, query) {
+        entries
+            .filter { it.id !in selectedIds }
+            .filter { query.isBlank() || it.body.contains(query, ignoreCase = true) || it.tags.contains(query, ignoreCase = true) || it.source.contains(query, ignoreCase = true) }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("加入句子") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(420.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("搜索句子、标签或来源") },
+                    singleLine = true
+                )
+                if (filtered.isEmpty()) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text("没有可加入的句子", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                } else {
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(filtered, key = { it.id }) { entry ->
+                            SelectableSentenceRow(
+                                entry = entry,
+                                actionText = "加入",
+                                onClick = { onAdd(entry.id) }
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("完成") }
+        }
+    )
+}
+
+@Composable
+private fun MoveSentenceDialog(
+    entry: SentenceEntry,
+    currentAlbum: AlbumEntry,
+    albums: List<AlbumEntry>,
+    onDismiss: () -> Unit,
+    onMove: (AlbumEntry) -> Unit
+) {
+    val targets = albums.filter { it.id != currentAlbum.id }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("移动到") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    entry.body,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                targets.forEach { album ->
+                    MenuRow(
+                        icon = Icons.Default.LibraryBooks,
+                        title = album.name,
+                        subtitle = "移动到这个专辑",
+                        onClick = { onMove(album) }
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        }
+    )
+}
+
+@Composable
+private fun SelectableSentenceRow(
+    entry: SentenceEntry,
+    actionText: String,
+    onClick: () -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(8.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.background),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.surfaceVariant)
+    ) {
+        Row(
+            modifier = Modifier.padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(entry.body, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(
+                    entry.source.ifBlank { formatDate(entry.createdAt) },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            TextButton(onClick = onClick) { Text(actionText) }
         }
     }
 }
@@ -2498,13 +3035,16 @@ private fun PublishScreen(
     state: EditorState,
     tagOptions: List<TagItem>,
     sourceOptions: List<SourceItem>,
+    albums: List<AlbumEntry>,
     onChange: ((EditorState) -> EditorState) -> Unit,
     onBack: () -> Unit,
     onSaveDraft: () -> Unit,
+    onCreateAlbum: (String) -> Unit,
     onPublish: () -> Unit
 ) {
     var tagDialogOpen by remember { mutableStateOf(false) }
     var sourceDialogOpen by remember { mutableStateOf(false) }
+    var albumDialogOpen by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         uri ?: return@rememberLauncherForActivityResult
@@ -2619,6 +3159,11 @@ private fun PublishScreen(
                             title = state.source?.let { "来源：${it.category} · ${it.name}" } ?: "添加来源",
                             onClick = { sourceDialogOpen = true }
                         )
+                        ActionRow(
+                            icon = { Icon(Icons.Default.Inbox, contentDescription = null) },
+                            title = selectedAlbumTitle(albums, state.selectedAlbumIds),
+                            onClick = { albumDialogOpen = true }
+                        )
                     }
                 }
             }
@@ -2651,6 +3196,16 @@ private fun PublishScreen(
             options = sourceOptions,
             onDismiss = { sourceDialogOpen = false },
             onSelectedChange = { source -> onChange { it.copy(source = source) } }
+        )
+    }
+
+    if (albumDialogOpen) {
+        AlbumPickerDialog(
+            albums = albums,
+            selectedIds = state.selectedAlbumIds,
+            onDismiss = { albumDialogOpen = false },
+            onSelectedChange = { selectedIds -> onChange { it.copy(selectedAlbumIds = selectedIds) } },
+            onCreateAlbum = onCreateAlbum
         )
     }
 }
@@ -2819,6 +3374,111 @@ private fun ActionRow(
         )
         Icon(Icons.Default.ExpandMore, contentDescription = null)
     }
+}
+
+private fun selectedAlbumTitle(albums: List<AlbumEntry>, selectedIds: Set<Long>): String {
+    if (selectedIds.isEmpty()) return "加入专辑（可选）"
+    val names = albums.filter { it.id in selectedIds }.map { it.name }
+    return if (names.isEmpty()) "已选择 ${selectedIds.size} 个专辑" else "专辑：${names.joinToString("、")}"
+}
+
+@Composable
+private fun AlbumPickerDialog(
+    albums: List<AlbumEntry>,
+    selectedIds: Set<Long>,
+    onDismiss: () -> Unit,
+    onSelectedChange: (Set<Long>) -> Unit,
+    onCreateAlbum: (String) -> Unit
+) {
+    var customName by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("加入专辑") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                if (albums.isEmpty()) {
+                    Text(
+                        "还没有专辑，可以先新建一个，也可以不选择专辑直接保存。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    albums.forEach { album ->
+                        val checked = album.id in selectedIds
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    onSelectedChange(
+                                        if (checked) selectedIds - album.id else selectedIds + album.id
+                                    )
+                                }
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = checked,
+                                onCheckedChange = {
+                                    onSelectedChange(
+                                        if (checked) selectedIds - album.id else selectedIds + album.id
+                                    )
+                                }
+                            )
+                            Icon(Icons.Default.LibraryBooks, contentDescription = null, modifier = Modifier.size(20.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                album.name,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDivider()
+                Text("现场新建专辑", style = MaterialTheme.typography.titleSmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = customName,
+                        onValueChange = { customName = it.take(24) },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        label = { Text("专辑名称") }
+                    )
+                    Button(
+                        onClick = {
+                            val name = customName.trim()
+                            if (name.isNotBlank()) {
+                                onCreateAlbum(name)
+                                customName = ""
+                            }
+                        },
+                        enabled = customName.isNotBlank()
+                    ) {
+                        Text("新建")
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("完成")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = { onSelectedChange(emptySet()) }) {
+                Text("清空")
+            }
+        }
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)

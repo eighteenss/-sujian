@@ -7,9 +7,10 @@ import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
-@Database(entities = [SentenceEntry::class], version = 5, exportSchema = false)
+@Database(entities = [SentenceEntry::class, AlbumEntry::class, AlbumSentenceCrossRef::class], version = 6, exportSchema = false)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun sentenceDao(): SentenceDao
+    abstract fun albumDao(): AlbumDao
 
     companion object {
         private val Migration1To2 = object : Migration(1, 2) {
@@ -46,13 +47,40 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val Migration5To6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS albums (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        name TEXT NOT NULL,
+                        createdAt INTEGER NOT NULL,
+                        updatedAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS album_sentence_refs (
+                        albumId INTEGER NOT NULL,
+                        sentenceId INTEGER NOT NULL,
+                        createdAt INTEGER NOT NULL,
+                        PRIMARY KEY(albumId, sentenceId)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_album_sentence_refs_albumId ON album_sentence_refs(albumId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_album_sentence_refs_sentenceId ON album_sentence_refs(sentenceId)")
+            }
+        }
+
         fun create(context: Context): AppDatabase {
             return Room.databaseBuilder(
                 context.applicationContext,
                 AppDatabase::class.java,
                 "sujian.db"
             )
-                .addMigrations(Migration1To2, Migration2To3, Migration3To4, Migration4To5)
+                .addMigrations(Migration1To2, Migration2To3, Migration3To4, Migration4To5, Migration5To6)
                 .build()
         }
     }

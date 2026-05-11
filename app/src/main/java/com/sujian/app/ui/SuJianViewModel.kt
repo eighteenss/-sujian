@@ -3,6 +3,8 @@ package com.sujian.app.ui
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.sujian.app.data.AlbumEntry
+import com.sujian.app.data.AlbumSentenceCrossRef
 import com.sujian.app.data.SentenceEntry
 import com.sujian.app.data.SentenceRepository
 import com.sujian.app.data.UserProfile
@@ -36,11 +38,17 @@ data class SourceItem(
     val category: String
 )
 
+data class AlbumSummary(
+    val album: AlbumEntry,
+    val sentenceCount: Int
+)
+
 data class EditorState(
     val editing: SentenceEntry? = null,
     val body: String = "",
     val imageUri: String = "",
     val selectedTags: List<TagItem> = emptyList(),
+    val selectedAlbumIds: Set<Long> = emptySet(),
     val source: SourceItem? = null,
     val note: String = "",
     val isFavorite: Boolean = false,
@@ -70,7 +78,10 @@ data class SuJianUiState(
     val backupPath: String = "",
     val profile: UserProfile = UserProfile(),
     val backupStatus: BackupStatus? = null,
-    val importStatus: ImportStatus? = null
+    val importStatus: ImportStatus? = null,
+    val albums: List<AlbumEntry> = emptyList(),
+    val albumRefs: List<AlbumSentenceCrossRef> = emptyList(),
+    val albumSummaries: List<AlbumSummary> = emptyList()
 )
 
 sealed interface BackupStatus {
@@ -88,7 +99,9 @@ sealed interface ImportStatus {
 private data class StoredEntries(
     val entries: List<SentenceEntry>,
     val drafts: List<SentenceEntry>,
-    val trash: List<SentenceEntry>
+    val trash: List<SentenceEntry>,
+    val albums: List<AlbumEntry>,
+    val albumRefs: List<AlbumSentenceCrossRef>
 )
 
 class SuJianViewModel(private val repository: SentenceRepository) : ViewModel() {
@@ -111,9 +124,11 @@ class SuJianViewModel(private val repository: SentenceRepository) : ViewModel() 
     private val storedEntries = combine(
         repository.entries,
         repository.drafts,
-        repository.trash
-    ) { entries, drafts, trash ->
-        StoredEntries(entries = entries, drafts = drafts, trash = trash)
+        repository.trash,
+        repository.albums,
+        repository.albumRefs
+    ) { entries, drafts, trash, albums, albumRefs ->
+        StoredEntries(entries = entries, drafts = drafts, trash = trash, albums = albums, albumRefs = albumRefs)
     }
 
     private val contentState = combine(
@@ -143,7 +158,19 @@ class SuJianViewModel(private val repository: SentenceRepository) : ViewModel() 
             favoritesOnly = onlyFavorites,
             editor = editorState,
             tagOptions = stored.entries.extractTagOptions(),
-            sourceOptions = stored.entries.extractSourceOptions()
+            sourceOptions = stored.entries.extractSourceOptions(),
+            albums = stored.albums,
+            albumRefs = stored.albumRefs,
+            albumSummaries = stored.entries.map { it.id }.toSet().let { publishedSentenceIds ->
+                stored.albums.map { album ->
+                    AlbumSummary(
+                        album = album,
+                        sentenceCount = stored.albumRefs.count {
+                            it.albumId == album.id && it.sentenceId in publishedSentenceIds
+                        }
+                    )
+                }
+            }
         )
     }
 
@@ -198,11 +225,16 @@ class SuJianViewModel(private val repository: SentenceRepository) : ViewModel() 
     }
 
     fun startEdit(entry: SentenceEntry) {
+        val linkedAlbumIds = uiState.value.albumRefs
+            .filter { it.sentenceId == entry.id }
+            .map { it.albumId }
+            .toSet()
         editor.value = EditorState(
             editing = entry,
             body = entry.body,
             imageUri = entry.imageUri,
             selectedTags = parseTags(entry.tags, entry.tagCategories),
+            selectedAlbumIds = linkedAlbumIds,
             source = entry.source.takeIf { it.isNotBlank() }?.let {
                 SourceItem(name = it, category = entry.sourceCategory.ifBlank { "摘抄" })
             },
@@ -231,7 +263,7 @@ class SuJianViewModel(private val repository: SentenceRepository) : ViewModel() 
         if (!current.canSave) return
 
         viewModelScope.launch {
-            repository.save(
+            val sentenceId = repository.save(
                 current = current.editing,
                 body = current.body,
                 tags = current.selectedTags.joinToString(",") { it.name },
@@ -250,6 +282,7 @@ class SuJianViewModel(private val repository: SentenceRepository) : ViewModel() 
                 isItalic = current.isItalic,
                 isUnderline = current.isUnderline
             )
+            syncSentenceAlbums(sentenceId, current.selectedAlbumIds)
             editor.value = null
         }
     }
@@ -259,7 +292,7 @@ class SuJianViewModel(private val repository: SentenceRepository) : ViewModel() 
         if (!current.canSave) return
 
         viewModelScope.launch {
-            repository.save(
+            val sentenceId = repository.save(
                 current = current.editing,
                 body = current.body,
                 tags = current.selectedTags.joinToString(",") { it.name },
@@ -278,7 +311,22 @@ class SuJianViewModel(private val repository: SentenceRepository) : ViewModel() 
                 isItalic = current.isItalic,
                 isUnderline = current.isUnderline
             )
+            syncSentenceAlbums(sentenceId, current.selectedAlbumIds)
             editor.value = null
+        }
+    }
+
+    private suspend fun syncSentenceAlbums(sentenceId: Long, selectedAlbumIds: Set<Long>) {
+        if (sentenceId <= 0L) return
+        val currentAlbumIds = uiState.value.albumRefs
+            .filter { it.sentenceId == sentenceId }
+            .map { it.albumId }
+            .toSet()
+        (selectedAlbumIds - currentAlbumIds).forEach { albumId ->
+            repository.addSentenceToAlbum(albumId, sentenceId)
+        }
+        (currentAlbumIds - selectedAlbumIds).forEach { albumId ->
+            repository.removeSentenceFromAlbum(albumId, sentenceId)
         }
     }
 
@@ -350,6 +398,42 @@ class SuJianViewModel(private val repository: SentenceRepository) : ViewModel() 
 
     fun clearImportStatus() {
         importStatus.value = null
+    }
+
+    fun createAlbum(name: String) {
+        viewModelScope.launch {
+            repository.createAlbum(name)
+        }
+    }
+
+    fun renameAlbum(album: AlbumEntry, name: String) {
+        viewModelScope.launch {
+            repository.renameAlbum(album, name)
+        }
+    }
+
+    fun deleteAlbum(album: AlbumEntry) {
+        viewModelScope.launch {
+            repository.deleteAlbum(album)
+        }
+    }
+
+    fun addSentenceToAlbum(albumId: Long, sentenceId: Long) {
+        viewModelScope.launch {
+            repository.addSentenceToAlbum(albumId, sentenceId)
+        }
+    }
+
+    fun removeSentenceFromAlbum(albumId: Long, sentenceId: Long) {
+        viewModelScope.launch {
+            repository.removeSentenceFromAlbum(albumId, sentenceId)
+        }
+    }
+
+    fun moveSentenceToAlbum(fromAlbumId: Long, toAlbumId: Long, sentenceId: Long) {
+        viewModelScope.launch {
+            repository.moveSentenceToAlbum(fromAlbumId, toAlbumId, sentenceId)
+        }
     }
 }
 
