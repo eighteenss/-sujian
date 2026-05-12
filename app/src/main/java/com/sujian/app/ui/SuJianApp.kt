@@ -118,6 +118,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sujian.app.data.AlbumEntry
@@ -129,6 +130,7 @@ import com.sujian.app.data.DefaultTagline
 import com.sujian.app.data.DefaultUsername
 import java.io.File
 import java.io.FileOutputStream
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -142,6 +144,8 @@ fun SuJianApp(viewModel: SuJianViewModel) {
     val editorState = uiState.editor
     var currentPage by remember { mutableStateOf(MainPage.Home) }
     var currentAlbumId by remember { mutableStateOf<Long?>(null) }
+    var pendingPrivateAlbum by remember { mutableStateOf<AlbumEntry?>(null) }
+    var unlockedPrivateAlbumIds by remember { mutableStateOf(emptySet<Long>()) }
 
     if (editorState != null) {
         PublishScreen(
@@ -170,20 +174,40 @@ fun SuJianApp(viewModel: SuJianViewModel) {
             onDeletePermanently = viewModel::deletePermanently,
             onEmptyTrash = viewModel::emptyTrash,
             onBackup = viewModel::createBackup,
+            onImportBackup = viewModel::importBackup,
             onBackupPathChange = viewModel::setBackupPath,
             onProfileSave = viewModel::setProfile,
             onClearBackupStatus = viewModel::clearBackupStatus,
+            onClearImportStatus = viewModel::clearImportStatus,
             onOpenAlbum = { album ->
-                currentAlbumId = album.id
-                currentPage = MainPage.AlbumDetail
+                if (album.isPrivate && album.id !in unlockedPrivateAlbumIds) {
+                    pendingPrivateAlbum = album
+                } else {
+                    currentAlbumId = album.id
+                    currentPage = MainPage.AlbumDetail
+                }
             },
             currentAlbumId = currentAlbumId,
             onCreateAlbum = viewModel::createAlbum,
             onRenameAlbum = viewModel::renameAlbum,
+            onUpdateAlbum = viewModel::updateAlbum,
             onDeleteAlbum = viewModel::deleteAlbum,
             onAddSentenceToAlbum = viewModel::addSentenceToAlbum,
             onRemoveSentenceFromAlbum = viewModel::removeSentenceFromAlbum,
             onMoveSentenceToAlbum = viewModel::moveSentenceToAlbum
+        )
+    }
+
+    pendingPrivateAlbum?.let { album ->
+        AlbumPasswordVerifyDialog(
+            album = album,
+            onDismiss = { pendingPrivateAlbum = null },
+            onPassed = {
+                unlockedPrivateAlbumIds = unlockedPrivateAlbumIds + album.id
+                currentAlbumId = album.id
+                currentPage = MainPage.AlbumDetail
+                pendingPrivateAlbum = null
+            }
         )
     }
 }
@@ -209,7 +233,12 @@ private enum class MainPage {
     DeveloperNote,
     YearReport,
     Backup,
-    BackupPath
+    BackupPath,
+    ImportBackup,
+    DataMigrationGuide,
+    OfflinePrivacy,
+    Security,
+    AlbumPasswordSecurity
 }
 
 @Composable
@@ -227,13 +256,16 @@ private fun SuJianScreen(
     onDeletePermanently: (SentenceEntry) -> Unit,
     onEmptyTrash: (List<SentenceEntry>) -> Unit,
     onBackup: (List<SentenceEntry>) -> Unit,
+    onImportBackup: (String) -> Unit,
     onBackupPathChange: (String) -> Unit,
     onProfileSave: (UserProfile) -> Unit,
     onClearBackupStatus: () -> Unit,
+    onClearImportStatus: () -> Unit,
     onOpenAlbum: (AlbumEntry) -> Unit,
     currentAlbumId: Long?,
     onCreateAlbum: (String) -> Unit,
     onRenameAlbum: (AlbumEntry, String) -> Unit,
+    onUpdateAlbum: (AlbumEntry) -> Unit,
     onDeleteAlbum: (AlbumEntry) -> Unit,
     onAddSentenceToAlbum: (Long, Long) -> Unit,
     onRemoveSentenceFromAlbum: (Long, Long) -> Unit,
@@ -305,6 +337,7 @@ private fun SuJianScreen(
                         modifier = Modifier.padding(padding),
                         onBack = { onNavigate(MainPage.Sentences) },
                         onRenameAlbum = onRenameAlbum,
+                        onUpdateAlbum = onUpdateAlbum,
                         onDeleteAlbum = {
                             onDeleteAlbum(album)
                             onNavigate(MainPage.Sentences)
@@ -359,7 +392,11 @@ private fun SuJianScreen(
                 onHelpClick = { onNavigate(MainPage.Help) },
                 onDeveloperNoteClick = { onNavigate(MainPage.DeveloperNote) },
                 onBackupClick = { onNavigate(MainPage.Backup) },
-                onBackupPathClick = { onNavigate(MainPage.BackupPath) }
+                onBackupPathClick = { onNavigate(MainPage.BackupPath) },
+                onImportBackupClick = { onNavigate(MainPage.ImportBackup) },
+                onDataMigrationClick = { onNavigate(MainPage.DataMigrationGuide) },
+                onOfflinePrivacyClick = { onNavigate(MainPage.OfflinePrivacy) },
+                onSecurityClick = { onNavigate(MainPage.Security) }
             )
             MainPage.AccountSettings -> AccountSettingsScreen(
                 modifier = Modifier.padding(padding),
@@ -438,6 +475,32 @@ private fun SuJianScreen(
                 backupPath = uiState.backupPath,
                 onBack = { onNavigate(MainPage.Settings) },
                 onSave = onBackupPathChange
+            )
+            MainPage.ImportBackup -> ImportBackupScreen(
+                modifier = Modifier.padding(padding),
+                importStatus = uiState.importStatus,
+                onBack = { onNavigate(MainPage.Settings) },
+                onImport = onImportBackup,
+                onClearImportStatus = onClearImportStatus
+            )
+            MainPage.DataMigrationGuide -> DataMigrationGuideScreen(
+                modifier = Modifier.padding(padding),
+                onBack = { onNavigate(MainPage.Settings) }
+            )
+            MainPage.OfflinePrivacy -> OfflinePrivacyScreen(
+                modifier = Modifier.padding(padding),
+                onBack = { onNavigate(MainPage.Settings) }
+            )
+            MainPage.Security -> SecurityScreen(
+                modifier = Modifier.padding(padding),
+                onBack = { onNavigate(MainPage.Settings) },
+                onAlbumPasswordClick = { onNavigate(MainPage.AlbumPasswordSecurity) }
+            )
+            MainPage.AlbumPasswordSecurity -> AlbumPasswordSecurityScreen(
+                modifier = Modifier.padding(padding),
+                albums = uiState.albums,
+                onBack = { onNavigate(MainPage.Security) },
+                onUpdateAlbum = onUpdateAlbum
             )
         }
     }
@@ -602,9 +665,6 @@ private fun TagStatisticsSection(entries: List<SentenceEntry>) {
                     color = statColors[index % statColors.size]
                 )
             }
-        }
-        OutlinedButton(onClick = {}, enabled = false, shape = RoundedCornerShape(8.dp)) {
-            Text("刷新统计")
         }
     }
 }
@@ -778,7 +838,7 @@ private fun AlbumRow(summary: AlbumSummary, onClick: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Icon(Icons.Default.LibraryBooks, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            AlbumCover(album = summary.album, modifier = Modifier.size(58.dp))
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(summary.album.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 Text(
@@ -802,6 +862,7 @@ private fun AlbumDetailScreen(
     modifier: Modifier = Modifier,
     onBack: () -> Unit,
     onRenameAlbum: (AlbumEntry, String) -> Unit,
+    onUpdateAlbum: (AlbumEntry) -> Unit,
     onDeleteAlbum: () -> Unit,
     onAddSentence: (Long, Long) -> Unit,
     onRemoveSentence: (Long, Long) -> Unit,
@@ -810,15 +871,28 @@ private fun AlbumDetailScreen(
     onToggleFavorite: (SentenceEntry) -> Unit,
     onDelete: (SentenceEntry) -> Unit
 ) {
+    val context = LocalContext.current
     var showRenameDialog by remember(album.id, album.name) { mutableStateOf(false) }
     var showDeleteConfirm by remember(album.id) { mutableStateOf(false) }
     var showAddDialog by remember(album.id) { mutableStateOf(false) }
+    var showEditDialog by remember(album.id, album.name, album.description, album.coverUri, album.sortMode, album.isPrivate) {
+        mutableStateOf(false)
+    }
+    var batchMode by remember(album.id) { mutableStateOf<AlbumBatchMode?>(null) }
+    var selectedBatchIds by remember(album.id) { mutableStateOf(emptySet<Long>()) }
+    var showBatchMoveTargetDialog by remember(album.id) { mutableStateOf(false) }
+    var albumNeedingPrivatePassword by remember(album.id) { mutableStateOf<AlbumEntry?>(null) }
+    var showPrivatePasswordChange by remember(album.id) { mutableStateOf(false) }
     var movingEntry by remember(album.id) { mutableStateOf<SentenceEntry?>(null) }
 
     val sentenceIds = remember(album.id, albumRefs) {
         albumRefs.filter { it.albumId == album.id }.map { it.sentenceId }.toSet()
     }
     val albumEntries = remember(entries, sentenceIds) { entries.filter { it.id in sentenceIds } }
+    val selectedAlbumEntries = remember(albumEntries, selectedBatchIds) {
+        albumEntries.filter { it.id in selectedBatchIds }
+    }
+    val targetAlbums = remember(albums, album.id) { albums.filter { it.id != album.id } }
 
     if (showRenameDialog) {
         AlbumNameDialog(
@@ -860,6 +934,105 @@ private fun AlbumDetailScreen(
         )
     }
 
+    if (showEditDialog) {
+        AlbumEditDialog(
+            album = album,
+            sentenceCount = albumEntries.size,
+            targetAlbums = targetAlbums,
+            onDismiss = { showEditDialog = false },
+            onConfirm = { updated ->
+                val normalized = if (!updated.isPrivate) {
+                    updated.copy(privatePasswordHash = "")
+                } else {
+                    updated
+                }
+                if (normalized.isPrivate && normalized.privatePasswordHash.isBlank()) {
+                    albumNeedingPrivatePassword = normalized
+                } else {
+                    onUpdateAlbum(normalized)
+                    if (normalized.isPrivate && !album.isPrivate) {
+                        Toast.makeText(context, "私密专辑设置成功", Toast.LENGTH_SHORT).show()
+                    }
+                    showEditDialog = false
+                }
+            },
+            onDeleteAlbum = {
+                showEditDialog = false
+                showDeleteConfirm = true
+            },
+            onBatchRemove = {
+                showEditDialog = false
+                batchMode = AlbumBatchMode.Remove
+                selectedBatchIds = emptySet()
+            },
+            onBatchMove = {
+                showEditDialog = false
+                batchMode = AlbumBatchMode.Move
+                selectedBatchIds = emptySet()
+            }
+        )
+    }
+
+    albumNeedingPrivatePassword?.let { targetAlbum ->
+        AlbumPasswordSetDialog(
+            title = "设置专辑密码",
+            confirmText = "确定",
+            onDismiss = { albumNeedingPrivatePassword = null },
+            onConfirm = { password ->
+                onUpdateAlbum(targetAlbum.copy(isPrivate = true, privatePasswordHash = hashPrivatePassword(password)))
+                albumNeedingPrivatePassword = null
+                showEditDialog = false
+                Toast.makeText(context, "私密专辑设置成功", Toast.LENGTH_SHORT).show()
+            }
+        )
+    }
+
+    if (showPrivatePasswordChange) {
+        AlbumPasswordSetDialog(
+            title = "修改专辑密码",
+            confirmText = "保存",
+            onDismiss = { showPrivatePasswordChange = false },
+            onConfirm = { password ->
+                onUpdateAlbum(album.copy(isPrivate = true, privatePasswordHash = hashPrivatePassword(password)))
+                showPrivatePasswordChange = false
+                Toast.makeText(context, "专辑密码已更新", Toast.LENGTH_SHORT).show()
+            }
+        )
+    }
+
+    if (showBatchMoveTargetDialog) {
+        AlertDialog(
+            onDismissRequest = { showBatchMoveTargetDialog = false },
+            title = { Text("移动到专辑") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    targetAlbums.forEach { targetAlbum ->
+                        OutlinedButton(
+                            onClick = {
+                                selectedAlbumEntries.forEach { entry ->
+                                    onMoveSentence(album.id, targetAlbum.id, entry.id)
+                                }
+                                selectedBatchIds = emptySet()
+                                batchMode = null
+                                showBatchMoveTargetDialog = false
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(targetAlbum.name)
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showBatchMoveTargetDialog = false }) {
+                    Text("取消")
+                }
+            }
+        )
+    }
+
     movingEntry?.let { entry ->
         MoveSentenceDialog(
             entry = entry,
@@ -883,14 +1056,7 @@ private fun AlbumDetailScreen(
                     }
                 },
                 title = { Text(album.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                actions = {
-                    IconButton(onClick = { showRenameDialog = true }) {
-                        Icon(Icons.Default.Edit, contentDescription = "编辑专辑")
-                    }
-                    IconButton(onClick = { showDeleteConfirm = true }) {
-                        Icon(Icons.Default.Delete, contentDescription = "删除专辑")
-                    }
-                },
+                actions = {},
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
             )
         },
@@ -905,19 +1071,52 @@ private fun AlbumDetailScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item {
-                SectionCard(title = "专辑设置") {
-                    Text(
-                        "当前专辑共 ${albumEntries.size} 条句子，可从本地句子库加入，也可以移出或移动到其他专辑。",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Button(
-                        onClick = { showAddDialog = true },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(8.dp)
-                    ) {
-                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("加入句子")
+                AlbumHeaderCard(
+                    album = album,
+                    sentenceCount = albumEntries.size,
+                    updatedText = formatDate(album.updatedAt),
+                    onAddSentence = { showAddDialog = true },
+                    onEditAlbum = { showEditDialog = true },
+                    onPrivateClick = { showPrivatePasswordChange = true }
+                )
+            }
+            if (batchMode != null) {
+                item {
+                    SectionCard(title = if (batchMode == AlbumBatchMode.Remove) "批量移除" else "批量移动到") {
+                        Text(
+                            "已选择 ${selectedAlbumEntries.size} 条句子。请先勾选需要处理的句子，再执行操作。",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            OutlinedButton(
+                                onClick = {
+                                    batchMode = null
+                                    selectedBatchIds = emptySet()
+                                },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Text("取消")
+                            }
+                            Button(
+                                onClick = {
+                                    if (batchMode == AlbumBatchMode.Remove) {
+                                        selectedAlbumEntries.forEach { entry ->
+                                            onRemoveSentence(album.id, entry.id)
+                                        }
+                                        selectedBatchIds = emptySet()
+                                        batchMode = null
+                                    } else {
+                                        showBatchMoveTargetDialog = true
+                                    }
+                                },
+                                enabled = selectedAlbumEntries.isNotEmpty(),
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Text(if (batchMode == AlbumBatchMode.Remove) "移除所选" else "选择专辑")
+                            }
+                        }
                     }
                 }
             }
@@ -936,6 +1135,15 @@ private fun AlbumDetailScreen(
                     AlbumSentenceCard(
                         entry = entry,
                         canMove = albums.any { it.id != album.id },
+                        selectionMode = batchMode != null,
+                        selected = entry.id in selectedBatchIds,
+                        onSelectedChange = { checked ->
+                            selectedBatchIds = if (checked) {
+                                selectedBatchIds + entry.id
+                            } else {
+                                selectedBatchIds - entry.id
+                            }
+                        },
                         onEdit = { onEdit(entry) },
                         onToggleFavorite = { onToggleFavorite(entry) },
                         onDelete = { onDelete(entry) },
@@ -948,10 +1156,18 @@ private fun AlbumDetailScreen(
     }
 }
 
+private enum class AlbumBatchMode {
+    Remove,
+    Move
+}
+
 @Composable
 private fun AlbumSentenceCard(
     entry: SentenceEntry,
     canMove: Boolean,
+    selectionMode: Boolean,
+    selected: Boolean,
+    onSelectedChange: (Boolean) -> Unit,
     onEdit: () -> Unit,
     onToggleFavorite: () -> Unit,
     onDelete: () -> Unit,
@@ -959,7 +1175,18 @@ private fun AlbumSentenceCard(
     onMove: () -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        SentenceCard(entry = entry, onEdit = onEdit, onToggleFavorite = onToggleFavorite, onDelete = onDelete)
+        if (selectionMode) {
+            Row(
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Checkbox(checked = selected, onCheckedChange = onSelectedChange)
+                Box(modifier = Modifier.weight(1f)) {
+                    SentenceCard(entry = entry, onEdit = onEdit, onToggleFavorite = onToggleFavorite, onDelete = onDelete)
+                }
+            }
+        } else {
+            SentenceCard(entry = entry, onEdit = onEdit, onToggleFavorite = onToggleFavorite, onDelete = onDelete)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
                 onClick = onRemove,
@@ -976,6 +1203,7 @@ private fun AlbumSentenceCard(
             ) {
                 Text("移动到")
             }
+        }
         }
     }
 }
@@ -1550,7 +1778,11 @@ private fun SettingsScreen(
     onHelpClick: () -> Unit,
     onDeveloperNoteClick: () -> Unit,
     onBackupClick: () -> Unit,
-    onBackupPathClick: () -> Unit
+    onBackupPathClick: () -> Unit,
+    onImportBackupClick: () -> Unit,
+    onDataMigrationClick: () -> Unit,
+    onOfflinePrivacyClick: () -> Unit,
+    onSecurityClick: () -> Unit
 ) {
     Scaffold(
         modifier = modifier,
@@ -1579,6 +1811,7 @@ private fun SettingsScreen(
                 SectionCard(title = "\u57fa\u7840\u8bbe\u7f6e") {
                     MenuRow(Icons.Default.Person, "\u8d26\u53f7\u8bbe\u7f6e", "\u5934\u50cf\u3001\u7528\u6237\u540d\u548c\u4e2a\u6027\u6807\u7b7e", onClick = onAccountClick)
                     MenuRow(Icons.Default.Info, "\u529f\u80fd\u4ecb\u7ecd", "\u4e86\u89e3\u5e94\u7528\u7684\u4e3b\u8981\u529f\u80fd", onClick = onFeatureIntroClick)
+                    MenuRow(Icons.Default.Info, "\u79bb\u7ebf\u4e0e\u9690\u79c1\u8bf4\u660e", "\u8bf4\u660e\u672c\u5730\u5b58\u50a8\u3001\u5907\u4efd\u548c\u4e0d\u4e0a\u4f20\u8fb9\u754c", onClick = onOfflinePrivacyClick)
                     MenuRow(Icons.Default.Edit, "\u53cd\u9988", "\u67e5\u770b\u8054\u7cfb\u65b9\u5f0f\u5e76\u53cd\u9988\u95ee\u9898", onClick = onFeedbackClick)
                     MenuRow(Icons.Default.Search, "\u5e2e\u52a9", "\u5e38\u89c1\u95ee\u9898\u548c\u4f7f\u7528\u6307\u5357", onClick = onHelpClick)
                 }
@@ -1586,16 +1819,237 @@ private fun SettingsScreen(
             item {
                 SectionCard(title = "\u6570\u636e") {
                     MenuRow(Icons.Default.LibraryBooks, "\u6570\u636e\u5907\u4efd", "\u6309\u6708\u4efd\u548c\u5c5e\u6027\u7b5b\u9009\u540e\u4fdd\u5b58 zip", onClick = onBackupClick)
+                    MenuRow(Icons.Default.FileDownload, "\u6570\u636e\u5bfc\u5165", "\u4ece\u5907\u4efd\u6587\u4ef6\u6062\u590d\u53e5\u5b50\u6570\u636e", onClick = onImportBackupClick)
+                    MenuRow(Icons.Default.Info, "\u6570\u636e\u8fc1\u79fb\u8bf4\u660e", "\u4e86\u89e3\u6362\u673a\u5907\u4efd\u4e0e\u5bfc\u5165\u6b65\u9aa4", onClick = onDataMigrationClick)
                     MenuRow(Icons.Default.Settings, "\u5907\u4efd\u8def\u5f84\u8bbe\u7f6e", backupPath, onClick = onBackupPathClick)
                 }
             }
             item {
                 SectionCard(title = "\u5176\u4ed6\u8bbe\u7f6e") {
+                    MenuRow(Icons.Default.Settings, "\u5b89\u5168", "\u7ba1\u7406\u79c1\u5bc6\u4e13\u8f91\u5bc6\u7801", onClick = onSecurityClick)
                     MenuRow(Icons.Default.BookmarkBorder, "\u5f00\u53d1\u8005\u5bc4\u8bed", "\u5173\u4e8e\u7d20\u7b3a\u4ece idea \u5230\u843d\u5730\u7684\u8bb0\u5f55", onClick = onDeveloperNoteClick)
                 }
             }
         }
     }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SecurityScreen(
+    modifier: Modifier = Modifier,
+    onBack: () -> Unit,
+    onAlbumPasswordClick: () -> Unit
+) {
+    SimpleTopScreen(title = "安全", modifier = modifier, onBack = onBack) {
+        SectionCard(title = "私密内容") {
+            MenuRow(
+                Icons.Default.Settings,
+                "专辑密码",
+                "重置或覆写已设为私密的专辑密码",
+                onClick = onAlbumPasswordClick
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AlbumPasswordSecurityScreen(
+    modifier: Modifier = Modifier,
+    albums: List<AlbumEntry>,
+    onBack: () -> Unit,
+    onUpdateAlbum: (AlbumEntry) -> Unit
+) {
+    val context = LocalContext.current
+    val privateAlbums = albums.filter { it.isPrivate }
+    var selectedAlbumId by remember(privateAlbums) { mutableStateOf(privateAlbums.firstOrNull()?.id) }
+    val selectedAlbum = privateAlbums.firstOrNull { it.id == selectedAlbumId }
+    var overwriteAlbum by remember { mutableStateOf<AlbumEntry?>(null) }
+    var resetAlbum by remember { mutableStateOf<AlbumEntry?>(null) }
+
+    overwriteAlbum?.let { album ->
+        AlbumPasswordSetDialog(
+            title = "覆写专辑密码",
+            confirmText = "保存",
+            onDismiss = { overwriteAlbum = null },
+            onConfirm = { password ->
+                onUpdateAlbum(album.copy(privatePasswordHash = hashPrivatePassword(password), isPrivate = true))
+                overwriteAlbum = null
+                Toast.makeText(context, "专辑密码已覆写", Toast.LENGTH_SHORT).show()
+            }
+        )
+    }
+
+    resetAlbum?.let { album ->
+        AlertDialog(
+            onDismissRequest = { resetAlbum = null },
+            title = { Text("重置专辑密码？") },
+            text = { Text("这会清空密码，并取消该专辑的私密状态。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    onUpdateAlbum(album.copy(isPrivate = false, privatePasswordHash = ""))
+                    resetAlbum = null
+                    if (selectedAlbumId == album.id) selectedAlbumId = privateAlbums.firstOrNull { it.id != album.id }?.id
+                    Toast.makeText(context, "已取消私密状态", Toast.LENGTH_SHORT).show()
+                }) {
+                    Text("确认重置")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { resetAlbum = null }) {
+                    Text("取消")
+                }
+            }
+        )
+    }
+
+    SimpleTopScreen(title = "专辑密码", modifier = modifier, onBack = onBack) {
+        if (privateAlbums.isEmpty()) {
+            SectionCard(title = "暂无私密专辑") {
+                Text("当前没有设置为私密状态的专辑。", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        } else {
+            SectionCard(title = "选择私密专辑") {
+                privateAlbums.forEach { album ->
+                    FilterChip(
+                        selected = album.id == selectedAlbumId,
+                        onClick = { selectedAlbumId = album.id },
+                        label = { Text(album.name) }
+                    )
+                }
+            }
+            SectionCard(title = selectedAlbum?.name ?: "专辑密码") {
+                Text("先选择某个私密专辑，再对它的密码进行处理。", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(
+                        onClick = { selectedAlbum?.let { resetAlbum = it } },
+                        enabled = selectedAlbum != null,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text("重置")
+                    }
+                    Button(
+                        onClick = { selectedAlbum?.let { overwriteAlbum = it } },
+                        enabled = selectedAlbum != null,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text("覆写密码")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AlbumPasswordSetDialog(
+    title: String,
+    confirmText: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    var password by remember { mutableStateOf("") }
+    var confirm by remember { mutableStateOf("") }
+    val valid = password.length >= 4 && password == confirm
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it.take(32) },
+                    label = { Text("专辑密码") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(8.dp)
+                )
+                OutlinedTextField(
+                    value = confirm,
+                    onValueChange = { confirm = it.take(32) },
+                    label = { Text("再次输入") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(8.dp)
+                )
+                Text("密码至少 4 位。", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = valid, onClick = { onConfirm(password) }) {
+                Text(confirmText)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("取消")
+            }
+        }
+    )
+}
+
+@Composable
+private fun AlbumPasswordVerifyDialog(
+    album: AlbumEntry,
+    onDismiss: () -> Unit,
+    onPassed: () -> Unit
+) {
+    var password by remember(album.id) { mutableStateOf("") }
+    var error by remember(album.id) { mutableStateOf(false) }
+    val expectedHash = album.privatePasswordHash
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("输入专辑密码") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(album.name, style = MaterialTheme.typography.titleMedium)
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = {
+                        password = it.take(32)
+                        error = false
+                    },
+                    label = { Text("密码") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    isError = error,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(8.dp)
+                )
+                if (error) {
+                    Text("密码不正确", color = MaterialTheme.colorScheme.error)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                if (expectedHash.isBlank() || hashPrivatePassword(password) == expectedHash) {
+                    onPassed()
+                } else {
+                    error = true
+                }
+            }) {
+                Text("进入")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("取消")
+            }
+        }
+    )
+}
+
+private fun hashPrivatePassword(password: String): String {
+    val bytes = MessageDigest.getInstance("SHA-256").digest(password.toByteArray(Charsets.UTF_8))
+    return bytes.joinToString("") { "%02x".format(it) }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

@@ -412,6 +412,12 @@ class SuJianViewModel(private val repository: SentenceRepository) : ViewModel() 
         }
     }
 
+    fun updateAlbum(album: AlbumEntry) {
+        viewModelScope.launch {
+            repository.updateAlbum(album)
+        }
+    }
+
     fun deleteAlbum(album: AlbumEntry) {
         viewModelScope.launch {
             repository.deleteAlbum(album)
@@ -433,6 +439,59 @@ class SuJianViewModel(private val repository: SentenceRepository) : ViewModel() 
     fun moveSentenceToAlbum(fromAlbumId: Long, toAlbumId: Long, sentenceId: Long) {
         viewModelScope.launch {
             repository.moveSentenceToAlbum(fromAlbumId, toAlbumId, sentenceId)
+        }
+    }
+
+    fun renameTag(oldTag: TagItem, newTag: TagItem) {
+        viewModelScope.launch {
+            uiState.value.allEntries.forEach { entry ->
+                val tags = parseTags(entry.tags, entry.tagCategories)
+                if (tags.any { it == oldTag }) {
+                    val updated = tags.map { if (it == oldTag) newTag else it }.distinct()
+                    repository.updateEntry(
+                        entry.copy(
+                            tags = updated.joinToString(",") { it.name },
+                            tagCategories = updated.joinToString("|") { "${it.name}=${it.category}" }
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun deleteTag(tag: TagItem) {
+        viewModelScope.launch {
+            uiState.value.allEntries.forEach { entry ->
+                val updated = parseTags(entry.tags, entry.tagCategories).filterNot { it == tag }
+                if (updated.size != parseTags(entry.tags, entry.tagCategories).size) {
+                    repository.updateEntry(
+                        entry.copy(
+                            tags = updated.joinToString(",") { it.name },
+                            tagCategories = updated.joinToString("|") { "${it.name}=${it.category}" }
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun renameSource(oldSource: SourceItem, newSource: SourceItem) {
+        viewModelScope.launch {
+            uiState.value.allEntries
+                .filter { it.source == oldSource.name && it.sourceCategory == oldSource.category }
+                .forEach { entry ->
+                    repository.updateEntry(entry.copy(source = newSource.name, sourceCategory = newSource.category))
+                }
+        }
+    }
+
+    fun deleteSource(source: SourceItem) {
+        viewModelScope.launch {
+            uiState.value.allEntries
+                .filter { it.source == source.name && it.sourceCategory == source.category }
+                .forEach { entry ->
+                    repository.updateEntry(entry.copy(source = "", sourceCategory = ""))
+                }
         }
     }
 }

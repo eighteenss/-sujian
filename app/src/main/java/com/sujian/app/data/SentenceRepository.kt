@@ -147,9 +147,12 @@ class SentenceRepository(
                 val item = array.getJSONObject(index)
                 val body = item.optString("body").trim()
                 if (body.isBlank()) continue
+                val stableId = item.optString("stableId").trim().ifBlank { java.util.UUID.randomUUID().toString() }
+                if (dao.countByStableId(stableId) > 0) continue
                 dao.insert(
                     SentenceEntry(
                         body = body,
+                        stableId = stableId,
                         tags = item.optString("tags").trim(),
                         tagCategories = item.optString("tagCategories").trim(),
                         source = item.optString("source").trim(),
@@ -181,6 +184,10 @@ class SentenceRepository(
         dao.update(entry.copy(isFavorite = !entry.isFavorite, updatedAt = System.currentTimeMillis()))
     }
 
+    suspend fun updateEntry(entry: SentenceEntry) {
+        dao.update(entry.copy(updatedAt = System.currentTimeMillis()))
+    }
+
     suspend fun delete(entry: SentenceEntry) {
         val now = System.currentTimeMillis()
         dao.update(entry.copy(isDeleted = true, deletedAt = now, updatedAt = now))
@@ -209,6 +216,10 @@ class SentenceRepository(
         val value = name.trim()
         if (value.isBlank()) return
         albumDao.updateAlbum(album.copy(name = value, updatedAt = System.currentTimeMillis()))
+    }
+
+    suspend fun updateAlbum(album: AlbumEntry) {
+        albumDao.updateAlbum(album.copy(updatedAt = System.currentTimeMillis()))
     }
 
     suspend fun deleteAlbum(album: AlbumEntry) {
@@ -260,6 +271,7 @@ class SentenceRepository(
                 zip.write(entries.toBackupJson().toByteArray(Charsets.UTF_8))
                 zip.closeEntry()
             }
+            validateBackupFile(file, entries.size)
             file
         }
     }
@@ -320,6 +332,7 @@ private fun List<SentenceEntry>.toBackupJson(): String {
         """
     {
       "id": ${entry.id},
+      "stableId": "${entry.stableId.jsonEscape()}",
       "body": "${entry.body.jsonEscape()}",
       "tags": "${entry.tags.jsonEscape()}",
       "tagCategories": "${entry.tagCategories.jsonEscape()}",
@@ -356,6 +369,23 @@ private fun readSentencesJsonFromZip(file: File): String {
         }
     }
     error("压缩包中没有 sentences.json")
+}
+
+private fun validateBackupFile(file: File, expectedCount: Int) {
+    require(file.exists()) { "Backup file was not created: ${file.absolutePath}" }
+    require(file.length() > 0L) { "Backup file is empty: ${file.absolutePath}" }
+    val json = readSentencesJsonFromZip(file)
+    val root = JSONObject(json)
+    require(root.optInt("version", 0) >= 1) { "Backup version is invalid" }
+    val array = root.optJSONArray("sentences")
+    require(array != null) { "Backup is missing sentences data" }
+    require(array.length() == expectedCount) {
+        "Backup count mismatch: expected $expectedCount, actual ${array.length()}"
+    }
+    for (index in 0 until array.length()) {
+        val item = array.getJSONObject(index)
+        require(item.optString("body").isNotBlank()) { "Backup sentence ${index + 1} has empty body" }
+    }
 }
 
 private fun String.jsonEscape(): String {

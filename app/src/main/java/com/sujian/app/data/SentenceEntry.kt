@@ -7,6 +7,7 @@ import androidx.room.PrimaryKey
 data class SentenceEntry(
     @PrimaryKey(autoGenerate = true)
     val id: Long = 0,
+    val stableId: String = java.util.UUID.randomUUID().toString(),
     val body: String,
     val tags: String = "",
     val tagCategories: String = "",

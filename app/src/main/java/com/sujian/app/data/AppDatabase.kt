@@ -7,7 +7,7 @@ import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
-@Database(entities = [SentenceEntry::class, AlbumEntry::class, AlbumSentenceCrossRef::class], version = 6, exportSchema = false)
+@Database(entities = [SentenceEntry::class, AlbumEntry::class, AlbumSentenceCrossRef::class], version = 9, exportSchema = false)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun sentenceDao(): SentenceDao
     abstract fun albumDao(): AlbumDao
@@ -74,13 +74,40 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val Migration6To7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE albums ADD COLUMN coverUri TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE albums ADD COLUMN description TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE albums ADD COLUMN sortMode TEXT NOT NULL DEFAULT 'updated_desc'")
+                db.execSQL("ALTER TABLE albums ADD COLUMN isPrivate INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        private val Migration7To8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE sentences ADD COLUMN stableId TEXT NOT NULL DEFAULT ''")
+                db.query("SELECT id FROM sentences WHERE stableId = ''").use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val id = cursor.getLong(0)
+                        db.execSQL("UPDATE sentences SET stableId = 'legacy-' || id WHERE id = $id")
+                    }
+                }
+            }
+        }
+
+        private val Migration8To9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE albums ADD COLUMN privatePasswordHash TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         fun create(context: Context): AppDatabase {
             return Room.databaseBuilder(
                 context.applicationContext,
                 AppDatabase::class.java,
                 "sujian.db"
             )
-                .addMigrations(Migration1To2, Migration2To3, Migration3To4, Migration4To5, Migration5To6)
+                .addMigrations(Migration1To2, Migration2To3, Migration3To4, Migration4To5, Migration5To6, Migration6To7, Migration7To8, Migration8To9)
                 .build()
         }
     }

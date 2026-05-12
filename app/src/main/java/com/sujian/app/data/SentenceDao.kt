@@ -21,6 +21,9 @@ interface SentenceDao {
     @Insert
     suspend fun insert(entry: SentenceEntry): Long
 
+    @Query("SELECT COUNT(*) FROM sentences WHERE stableId = :stableId")
+    suspend fun countByStableId(stableId: String): Int
+
     @Update
     suspend fun update(entry: SentenceEntry)
 
