@@ -16,6 +16,7 @@ data class SentenceEntry(
     val note: String = "",
     val isFavorite: Boolean = false,
     val isDraft: Boolean = false,
+    val isAutoDraft: Boolean = false,
     val isDeleted: Boolean = false,
     val deletedAt: Long = 0L,
     val imageUri: String = "",

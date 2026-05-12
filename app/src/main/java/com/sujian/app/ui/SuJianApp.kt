@@ -8,14 +8,17 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.MediaStore
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -111,6 +114,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
@@ -128,6 +132,7 @@ import com.sujian.app.data.UserProfile
 import com.sujian.app.data.DefaultGender
 import com.sujian.app.data.DefaultTagline
 import com.sujian.app.data.DefaultUsername
+import com.sujian.app.R
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
@@ -144,6 +149,8 @@ fun SuJianApp(viewModel: SuJianViewModel) {
     val editorState = uiState.editor
     var currentPage by remember { mutableStateOf(MainPage.Home) }
     var currentAlbumId by remember { mutableStateOf<Long?>(null) }
+    var currentSentenceDetailId by remember { mutableStateOf<Long?>(null) }
+    var detailReturnPage by remember { mutableStateOf(MainPage.Home) }
     var pendingPrivateAlbum by remember { mutableStateOf<AlbumEntry?>(null) }
     var unlockedPrivateAlbumIds by remember { mutableStateOf(emptySet<Long>()) }
 
@@ -154,7 +161,7 @@ fun SuJianApp(viewModel: SuJianViewModel) {
             sourceOptions = uiState.sourceOptions,
             albums = uiState.albums,
             onChange = viewModel::updateEditor,
-            onBack = viewModel::dismissEditor,
+            onBack = viewModel::requestExitEditor,
             onSaveDraft = viewModel::saveDraft,
             onCreateAlbum = viewModel::createAlbum,
             onPublish = viewModel::saveEditor
@@ -172,6 +179,11 @@ fun SuJianApp(viewModel: SuJianViewModel) {
             onToggleFavorite = viewModel::toggleFavorite,
             onDelete = viewModel::delete,
             onDeletePermanently = viewModel::deletePermanently,
+            onOpenSentenceDetail = { entry ->
+                currentSentenceDetailId = entry.id
+                detailReturnPage = currentPage
+                currentPage = MainPage.SentenceDetail
+            },
             onEmptyTrash = viewModel::emptyTrash,
             onBackup = viewModel::createBackup,
             onImportBackup = viewModel::importBackup,
@@ -188,6 +200,8 @@ fun SuJianApp(viewModel: SuJianViewModel) {
                 }
             },
             currentAlbumId = currentAlbumId,
+            currentSentenceDetailId = currentSentenceDetailId,
+            detailReturnPage = detailReturnPage,
             onCreateAlbum = viewModel::createAlbum,
             onRenameAlbum = viewModel::renameAlbum,
             onUpdateAlbum = viewModel::updateAlbum,
@@ -210,11 +224,19 @@ fun SuJianApp(viewModel: SuJianViewModel) {
             }
         )
     }
+
+    uiState.autoDraftPrompt?.let {
+        AutoDraftExitDialog(
+            onContinueEditing = viewModel::continueEditingAfterAutoDraft,
+            onExit = viewModel::keepAutoDraftAndExit
+        )
+    }
 }
 
 private enum class MainPage {
     Home,
     Sentences,
+    SentenceDetail,
     AlbumDetail,
     Mine,
     Drafts,
@@ -242,6 +264,28 @@ private enum class MainPage {
 }
 
 @Composable
+private fun AutoDraftExitDialog(
+    onContinueEditing: () -> Unit,
+    onExit: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onContinueEditing,
+        title = { Text("已自动保存草稿") },
+        text = { Text("刚才的内容已临时保存到草稿箱。继续编辑会删除这条临时草稿；退出会保留它，之后可从草稿箱继续编辑。") },
+        confirmButton = {
+            Button(onClick = onExit, shape = RoundedCornerShape(8.dp)) {
+                Text("退出并保留")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onContinueEditing) {
+                Text("继续编辑")
+            }
+        }
+    )
+}
+
+@Composable
 private fun SuJianScreen(
     currentPage: MainPage,
     uiState: SuJianUiState,
@@ -254,6 +298,7 @@ private fun SuJianScreen(
     onToggleFavorite: (SentenceEntry) -> Unit,
     onDelete: (SentenceEntry) -> Unit,
     onDeletePermanently: (SentenceEntry) -> Unit,
+    onOpenSentenceDetail: (SentenceEntry) -> Unit,
     onEmptyTrash: (List<SentenceEntry>) -> Unit,
     onBackup: (List<SentenceEntry>) -> Unit,
     onImportBackup: (String) -> Unit,
@@ -263,6 +308,8 @@ private fun SuJianScreen(
     onClearImportStatus: () -> Unit,
     onOpenAlbum: (AlbumEntry) -> Unit,
     currentAlbumId: Long?,
+    currentSentenceDetailId: Long?,
+    detailReturnPage: MainPage,
     onCreateAlbum: (String) -> Unit,
     onRenameAlbum: (AlbumEntry, String) -> Unit,
     onUpdateAlbum: (AlbumEntry) -> Unit,
@@ -281,7 +328,7 @@ private fun SuJianScreen(
                     label = { Text("首页") }
                 )
                 NavigationBarItem(
-                    selected = currentPage == MainPage.Sentences || currentPage == MainPage.AlbumDetail,
+                    selected = currentPage == MainPage.Sentences || currentPage == MainPage.AlbumDetail || currentPage == MainPage.SentenceDetail,
                     onClick = { onNavigate(MainPage.Sentences) },
                     icon = { Icon(Icons.Default.LibraryBooks, contentDescription = null) },
                     label = { Text("句子") }
@@ -311,7 +358,8 @@ private fun SuJianScreen(
                 onToggleFavorites = onToggleFavorites,
                 onEdit = onEdit,
                 onToggleFavorite = onToggleFavorite,
-                onDelete = onDelete
+                onDelete = onDelete,
+                onOpenDetail = onOpenSentenceDetail
             )
             MainPage.Sentences -> SentenceManagementScreen(
                 uiState = uiState,
@@ -347,7 +395,32 @@ private fun SuJianScreen(
                         onMoveSentence = onMoveSentenceToAlbum,
                         onEdit = onEdit,
                         onToggleFavorite = onToggleFavorite,
-                        onDelete = onDelete
+                        onDelete = onDelete,
+                        onOpenDetail = onOpenSentenceDetail
+                    )
+                }
+            }
+            MainPage.SentenceDetail -> {
+                val entry = uiState.allEntries.firstOrNull { it.id == currentSentenceDetailId }
+                if (entry == null) {
+                    EmptyState(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(padding)
+                            .padding(16.dp),
+                        hasQuery = false
+                    )
+                } else {
+                    SentenceDetailScreen(
+                        entry = entry,
+                        modifier = Modifier.padding(padding),
+                        onBack = { onNavigate(detailReturnPage) },
+                        onEdit = { onEdit(entry) },
+                        onDelete = {
+                            onDelete(entry)
+                            onNavigate(detailReturnPage)
+                        },
+                        onToggleFavorite = { onToggleFavorite(entry) }
                     )
                 }
             }
@@ -373,7 +446,8 @@ private fun SuJianScreen(
                 onBack = { onNavigate(MainPage.Mine) },
                 onEdit = onEdit,
                 onToggleFavorite = onToggleFavorite,
-                onDelete = onDelete
+                onDelete = onDelete,
+                onOpenDetail = onOpenSentenceDetail
             )
             MainPage.Trash -> TrashScreen(
                 entries = uiState.trash,
@@ -411,7 +485,8 @@ private fun SuJianScreen(
                 onBack = { onNavigate(MainPage.Mine) },
                 onEdit = onEdit,
                 onToggleFavorite = onToggleFavorite,
-                onDelete = onDelete
+                onDelete = onDelete,
+                onOpenDetail = onOpenSentenceDetail
             )
             MainPage.FavoriteSentences -> SentenceListScreen(
                 title = "喜欢句子",
@@ -420,7 +495,8 @@ private fun SuJianScreen(
                 onBack = { onNavigate(MainPage.Mine) },
                 onEdit = onEdit,
                 onToggleFavorite = onToggleFavorite,
-                onDelete = onDelete
+                onDelete = onDelete,
+                onOpenDetail = onOpenSentenceDetail
             )
             MainPage.UntaggedSentences -> SentenceListScreen(
                 title = "无标签句子",
@@ -429,7 +505,8 @@ private fun SuJianScreen(
                 onBack = { onNavigate(MainPage.Mine) },
                 onEdit = onEdit,
                 onToggleFavorite = onToggleFavorite,
-                onDelete = onDelete
+                onDelete = onDelete,
+                onOpenDetail = onOpenSentenceDetail
             )
             MainPage.TagSentences -> SentenceListScreen(
                 title = "标签管理",
@@ -438,7 +515,8 @@ private fun SuJianScreen(
                 onBack = { onNavigate(MainPage.Mine) },
                 onEdit = onEdit,
                 onToggleFavorite = onToggleFavorite,
-                onDelete = onDelete
+                onDelete = onDelete,
+                onOpenDetail = onOpenSentenceDetail
             )
             MainPage.SourceSentences -> SentenceListScreen(
                 title = "来源管理",
@@ -447,7 +525,8 @@ private fun SuJianScreen(
                 onBack = { onNavigate(MainPage.Mine) },
                 onEdit = onEdit,
                 onToggleFavorite = onToggleFavorite,
-                onDelete = onDelete
+                onDelete = onDelete,
+                onOpenDetail = onOpenSentenceDetail
             )
             MainPage.About -> AboutScreen(modifier = Modifier.padding(padding), onBack = { onNavigate(MainPage.Mine) })
             MainPage.FeatureIntro -> FeatureIntroScreen(modifier = Modifier.padding(padding), onBack = { onNavigate(MainPage.Settings) })
@@ -515,7 +594,8 @@ private fun HomeScreen(
     onToggleFavorites: () -> Unit,
     onEdit: (SentenceEntry) -> Unit,
     onToggleFavorite: (SentenceEntry) -> Unit,
-    onDelete: (SentenceEntry) -> Unit
+    onDelete: (SentenceEntry) -> Unit,
+    onOpenDetail: (SentenceEntry) -> Unit
 ) {
     LazyColumn(
         modifier = modifier
@@ -566,7 +646,8 @@ private fun HomeScreen(
                     entry = entry,
                     onEdit = { onEdit(entry) },
                     onToggleFavorite = { onToggleFavorite(entry) },
-                    onDelete = { onDelete(entry) }
+                    onDelete = { onDelete(entry) },
+                    onOpenDetail = { onOpenDetail(entry) }
                 )
             }
         }
@@ -869,7 +950,8 @@ private fun AlbumDetailScreen(
     onMoveSentence: (Long, Long, Long) -> Unit,
     onEdit: (SentenceEntry) -> Unit,
     onToggleFavorite: (SentenceEntry) -> Unit,
-    onDelete: (SentenceEntry) -> Unit
+    onDelete: (SentenceEntry) -> Unit,
+    onOpenDetail: (SentenceEntry) -> Unit
 ) {
     val context = LocalContext.current
     var showRenameDialog by remember(album.id, album.name) { mutableStateOf(false) }
@@ -1147,6 +1229,7 @@ private fun AlbumDetailScreen(
                         onEdit = { onEdit(entry) },
                         onToggleFavorite = { onToggleFavorite(entry) },
                         onDelete = { onDelete(entry) },
+                        onOpenDetail = { onOpenDetail(entry) },
                         onRemove = { onRemoveSentence(album.id, entry.id) },
                         onMove = { movingEntry = entry }
                     )
@@ -1171,6 +1254,7 @@ private fun AlbumSentenceCard(
     onEdit: () -> Unit,
     onToggleFavorite: () -> Unit,
     onDelete: () -> Unit,
+    onOpenDetail: () -> Unit,
     onRemove: () -> Unit,
     onMove: () -> Unit
 ) {
@@ -1182,11 +1266,11 @@ private fun AlbumSentenceCard(
             ) {
                 Checkbox(checked = selected, onCheckedChange = onSelectedChange)
                 Box(modifier = Modifier.weight(1f)) {
-                    SentenceCard(entry = entry, onEdit = onEdit, onToggleFavorite = onToggleFavorite, onDelete = onDelete)
+                    SentenceCard(entry = entry, onEdit = onEdit, onToggleFavorite = onToggleFavorite, onDelete = onDelete, onOpenDetail = onOpenDetail)
                 }
             }
         } else {
-            SentenceCard(entry = entry, onEdit = onEdit, onToggleFavorite = onToggleFavorite, onDelete = onDelete)
+            SentenceCard(entry = entry, onEdit = onEdit, onToggleFavorite = onToggleFavorite, onDelete = onDelete, onOpenDetail = onOpenDetail)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
                 onClick = onRemove,
@@ -2054,6 +2138,115 @@ private fun hashPrivatePassword(password: String): String {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
+private fun SentenceDetailScreen(
+    entry: SentenceEntry,
+    modifier: Modifier = Modifier,
+    onBack: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
+    onToggleFavorite: () -> Unit
+) {
+    val context = LocalContext.current
+    Scaffold(
+        modifier = modifier,
+        topBar = {
+            TopAppBar(
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.Default.ArrowBack, contentDescription = "返回")
+                    }
+                },
+                title = { Text("句子详情") },
+                actions = {
+                    IconButton(onClick = onEdit) {
+                        Icon(Icons.Default.Edit, contentDescription = "编辑")
+                    }
+                    IconButton(onClick = onDelete) {
+                        Icon(Icons.Default.Delete, contentDescription = "删除")
+                    }
+                    IconButton(onClick = onToggleFavorite) {
+                        Icon(
+                            imageVector = if (entry.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                            contentDescription = if (entry.isFavorite) "取消收藏" else "收藏",
+                            tint = if (entry.isFavorite) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            val uri = saveSentenceImage(context, entry)
+                            Toast.makeText(
+                                context,
+                                if (uri != null) "句子图片已保存" else "图片保存失败",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    ) {
+                        Icon(Icons.Default.FileDownload, contentDescription = "导出图片")
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
+            )
+        },
+        containerColor = MaterialTheme.colorScheme.background
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(horizontal = 16.dp),
+            contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp)
+        ) {
+            item {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(9f / 16f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(MaterialTheme.colorScheme.surface)
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.sujian_reading_template_1),
+                        contentDescription = null,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Fit
+                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 28.dp, vertical = 54.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(18.dp)
+                    ) {
+                        if (entry.imageUri.isNotBlank()) {
+                            StoredImage(
+                                imageUri = entry.imageUri,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(1.8f)
+                                    .clip(RoundedCornerShape(6.dp)),
+                                contentDescription = "句子图片"
+                            )
+                        }
+                        Text(
+                            text = entry.body,
+                            modifier = Modifier.padding(start = entry.textIndent.dp),
+                            style = entryTextStyle(entry).merge(TextStyle(lineHeight = 30.sp)),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = formatDate(entry.createdAt),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
 private fun SentenceListScreen(
     title: String,
     entries: List<SentenceEntry>,
@@ -2061,7 +2254,8 @@ private fun SentenceListScreen(
     onBack: () -> Unit,
     onEdit: (SentenceEntry) -> Unit,
     onToggleFavorite: (SentenceEntry) -> Unit,
-    onDelete: (SentenceEntry) -> Unit
+    onDelete: (SentenceEntry) -> Unit,
+    onOpenDetail: (SentenceEntry) -> Unit
 ) {
     Scaffold(
         modifier = modifier,
@@ -2103,7 +2297,8 @@ private fun SentenceListScreen(
                         entry = entry,
                         onEdit = { onEdit(entry) },
                         onToggleFavorite = { onToggleFavorite(entry) },
-                        onDelete = { onDelete(entry) }
+                        onDelete = { onDelete(entry) },
+                        onOpenDetail = { onOpenDetail(entry) }
                     )
                 }
             }
@@ -3284,6 +3479,75 @@ private fun saveYearReportImage(
     }.getOrNull()
 }
 
+private fun saveSentenceImage(context: Context, entry: SentenceEntry): Uri? {
+    return runCatching {
+        val bitmap = createSentenceExportBitmap(entry)
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, "sujian_sentence_${System.currentTimeMillis()}.png")
+            put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+            put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/SuJian")
+        }
+        val resolver = context.contentResolver
+        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return null
+        resolver.openOutputStream(uri)?.use { output ->
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)
+        } ?: return null
+        uri
+    }.getOrNull()
+}
+
+private fun createSentenceExportBitmap(entry: SentenceEntry): Bitmap {
+    val width = 1080
+    val height = 1920
+    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    val canvas = android.graphics.Canvas(bitmap)
+    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+    val textPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.rgb(42, 37, 32)
+        textSize = 48f
+        typeface = android.graphics.Typeface.create(android.graphics.Typeface.SERIF, android.graphics.Typeface.NORMAL)
+    }
+    val subPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.rgb(116, 104, 92)
+        textSize = 30f
+    }
+    canvas.drawColor(android.graphics.Color.rgb(252, 249, 243))
+    paint.color = android.graphics.Color.rgb(246, 240, 229)
+    canvas.drawRoundRect(72f, 96f, width - 72f, height - 96f, 42f, 42f, paint)
+    paint.color = android.graphics.Color.rgb(225, 213, 193)
+    paint.style = android.graphics.Paint.Style.STROKE
+    paint.strokeWidth = 3f
+    canvas.drawRoundRect(96f, 128f, width - 96f, height - 128f, 28f, 28f, paint)
+    paint.style = android.graphics.Paint.Style.FILL
+
+    var y = 260f
+    wrapExportText(entry.body, textPaint, width - 240f).take(26).forEach { line ->
+        canvas.drawText(line, 132f + entry.textIndent * 2f, y, textPaint)
+        y += 76f
+    }
+    canvas.drawText(formatDate(entry.createdAt), 132f, height - 220f, subPaint)
+    canvas.drawText("素笺", width - 220f, height - 220f, subPaint)
+    return bitmap
+}
+
+private fun wrapExportText(text: String, paint: android.graphics.Paint, maxWidth: Float): List<String> {
+    val lines = mutableListOf<String>()
+    text.split('\n').forEach { paragraph ->
+        var line = ""
+        paragraph.forEach { char ->
+            val next = line + char
+            if (paint.measureText(next) > maxWidth && line.isNotEmpty()) {
+                lines += line
+                line = char.toString()
+            } else {
+                line = next
+            }
+        }
+        if (line.isNotBlank()) lines += line
+    }
+    return lines.ifEmpty { listOf("") }
+}
+
 private fun shareImage(context: Context, uri: Uri) {
     val intent = Intent(Intent.ACTION_SEND).apply {
         type = "image/png"
@@ -3506,6 +3770,7 @@ private fun PublishScreen(
             onChange { it.copy(imageUri = savedUri) }
         }
     }
+    BackHandler(onBack = onBack)
 
     Scaffold(
         topBar = {
@@ -3590,12 +3855,44 @@ private fun PublishScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            PublishActionButton(
+                                icon = { Icon(Icons.Default.BookmarkBorder, contentDescription = null) },
+                                title = if (state.selectedTags.isEmpty()) "添加标签" else "标签：${state.selectedTags.joinToString("、") { it.name }}",
+                                modifier = Modifier.weight(1f),
+                                onClick = { tagDialogOpen = true }
+                            )
+                            PublishActionButton(
+                                icon = { Icon(Icons.Default.LibraryBooks, contentDescription = null) },
+                                title = state.source?.let { "来源：${it.category} · ${it.name}" } ?: "添加来源",
+                                modifier = Modifier.weight(1f),
+                                onClick = { sourceDialogOpen = true }
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            PublishActionButton(
+                                icon = { Icon(Icons.Default.Inbox, contentDescription = null) },
+                                title = selectedAlbumTitle(albums, state.selectedAlbumIds),
+                                modifier = Modifier.weight(1f),
+                                onClick = { albumDialogOpen = true }
+                            )
+                            PublishActionButton(
+                                icon = { Icon(Icons.Default.Palette, contentDescription = null) },
+                                title = "设置模板",
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    Toast.makeText(context, "模板设置稍后完善", Toast.LENGTH_SHORT).show()
+                                }
+                            )
+                        }
                     }
                 }
             }
 
-            item {
-                Card(
+            if (false) {
+                item {
+                    Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     shape = RoundedCornerShape(8.dp)
                 ) {
@@ -3620,16 +3917,13 @@ private fun PublishScreen(
                         )
                     }
                 }
+                }
             }
 
             item {
-                OutlinedTextField(
-                    value = state.note,
-                    onValueChange = { value -> onChange { it.copy(note = value) } },
-                    modifier = Modifier.fillMaxWidth(),
-                    minLines = 2,
-                    label = { Text("备注") },
-                    shape = RoundedCornerShape(8.dp)
+                PublishNoteArea(
+                    note = state.note,
+                    onNoteChange = { value -> onChange { it.copy(note = value) } }
                 )
             }
         }
@@ -3662,6 +3956,85 @@ private fun PublishScreen(
             onCreateAlbum = onCreateAlbum
         )
     }
+}
+
+@Composable
+private fun PublishActionButton(
+    icon: @Composable () -> Unit,
+    title: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    OutlinedButton(
+        onClick = onClick,
+        modifier = modifier.height(46.dp),
+        shape = RoundedCornerShape(8.dp),
+        contentPadding = PaddingValues(horizontal = 10.dp)
+    ) {
+        icon()
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = title,
+            modifier = Modifier.weight(1f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Start
+        )
+        Icon(Icons.Default.ExpandMore, contentDescription = null, modifier = Modifier.size(18.dp))
+    }
+}
+
+@Composable
+private fun PublishNoteArea(
+    note: String,
+    onNoteChange: (String) -> Unit
+) {
+    val context = LocalContext.current
+    var touched by remember { mutableStateOf(false) }
+    LaunchedEffect(note, touched) {
+        if (touched && note.isNotBlank()) {
+            delay(650)
+            Toast.makeText(context, "备注成功", Toast.LENGTH_SHORT).show()
+            touched = false
+        }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+        ) {
+            val segment = 12.dp.toPx()
+            val gap = 8.dp.toPx()
+            var x = 0f
+            while (x < size.width) {
+                drawLine(
+                    color = Color.Gray.copy(alpha = 0.45f),
+                    start = androidx.compose.ui.geometry.Offset(x, 0f),
+                    end = androidx.compose.ui.geometry.Offset((x + segment).coerceAtMost(size.width), 0f),
+                    strokeWidth = 1.dp.toPx()
+                )
+                x += segment + gap
+            }
+        }
+        OutlinedTextField(
+            value = note,
+            onValueChange = { value ->
+                touched = true
+                onNoteChange(value)
+            },
+            modifier = Modifier.fillMaxWidth(),
+            minLines = 2,
+            label = {
+                Text(
+                    "备注",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                )
+            },
+            shape = RoundedCornerShape(8.dp)
+        )
+    }
+
 }
 
 @Composable
@@ -3831,7 +4204,7 @@ private fun ActionRow(
 }
 
 private fun selectedAlbumTitle(albums: List<AlbumEntry>, selectedIds: Set<Long>): String {
-    if (selectedIds.isEmpty()) return "加入专辑（可选）"
+    if (selectedIds.isEmpty()) return "加入专辑"
     val names = albums.filter { it.id in selectedIds }.map { it.name }
     return if (names.isEmpty()) "已选择 ${selectedIds.size} 个专辑" else "专辑：${names.joinToString("、")}"
 }
@@ -4116,16 +4489,22 @@ private fun CategoryChips(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 private fun SentenceCard(
     entry: SentenceEntry,
     onEdit: () -> Unit,
     onToggleFavorite: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onOpenDetail: () -> Unit
 ) {
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .combinedClickable(
+                onClick = {},
+                onDoubleClick = onOpenDetail
+            ),
         shape = RoundedCornerShape(8.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.surfaceVariant)
@@ -4150,7 +4529,9 @@ private fun SentenceCard(
                     modifier = Modifier
                         .weight(1f)
                         .padding(start = entry.textIndent.dp),
-                    style = entryTextStyle(entry)
+                    style = entryTextStyle(entry),
+                    maxLines = 8,
+                    overflow = TextOverflow.Ellipsis
                 )
                 IconButton(onClick = onToggleFavorite, modifier = Modifier.size(40.dp)) {
                     Icon(
@@ -4162,7 +4543,7 @@ private fun SentenceCard(
             }
 
             val tagItems = parseTags(entry.tags, entry.tagCategories)
-            if (tagItems.isNotEmpty()) {
+            if (false && tagItems.isNotEmpty()) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -4173,7 +4554,7 @@ private fun SentenceCard(
                 }
             }
 
-            if (entry.source.isNotBlank() || entry.note.isNotBlank()) {
+            if (false && (entry.source.isNotBlank() || entry.note.isNotBlank())) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (entry.source.isNotBlank()) {
                         MetaLine(label = "来源", value = "${entry.sourceCategory.ifBlank { "未分类" }} · ${entry.source}")
@@ -4184,6 +4565,8 @@ private fun SentenceCard(
                 }
             }
 
+            SentenceCardMetaLine(entry = entry)
+
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = formatDate(entry.createdAt),
@@ -4191,15 +4574,63 @@ private fun SentenceCard(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                IconButton(onClick = onEdit) {
+                if (false) IconButton(onClick = onEdit) {
                     Icon(Icons.Default.Edit, contentDescription = "编辑")
                 }
-                IconButton(onClick = onDelete) {
+                if (false) IconButton(onClick = onDelete) {
                     Icon(Icons.Default.Delete, contentDescription = "删除")
                 }
             }
         }
     }
+}
+
+@Composable
+private fun SentenceCardMetaLine(entry: SentenceEntry) {
+    val tags = parseTags(entry.tags, entry.tagCategories)
+    val hasSource = entry.source.isNotBlank()
+    if (tags.isEmpty() && !hasSource) return
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (tags.isNotEmpty()) {
+            MetaInlineLabel("标签")
+            Text(
+                text = tags.joinToString("  ") { it.name },
+                modifier = Modifier.weight(1f, fill = false),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        } else {
+            Spacer(modifier = Modifier.weight(1f))
+        }
+        if (hasSource) {
+            Spacer(modifier = Modifier.width(10.dp))
+            MetaInlineLabel("来源")
+            Text(
+                text = "${entry.sourceCategory.ifBlank { "未分类" }} · ${entry.source}",
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun MetaInlineLabel(text: String) {
+    Text(
+        text = text,
+        modifier = Modifier.padding(end = 4.dp),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.tertiary,
+        fontWeight = FontWeight.SemiBold
+    )
 }
 
 @Composable

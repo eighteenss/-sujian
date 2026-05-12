@@ -72,6 +72,7 @@ class SentenceRepository(
         note: String,
         isFavorite: Boolean,
         isDraft: Boolean = false,
+        isAutoDraft: Boolean = false,
         imageUri: String = "",
         textAlign: String = "start",
         textIndent: Int = 0,
@@ -93,6 +94,7 @@ class SentenceRepository(
                     note = note.trim(),
                     isFavorite = isFavorite,
                     isDraft = isDraft,
+                    isAutoDraft = isAutoDraft,
                     imageUri = imageUri.trim(),
                     textAlign = textAlign,
                     textIndent = textIndent,
@@ -116,6 +118,7 @@ class SentenceRepository(
                     note = note.trim(),
                     isFavorite = isFavorite,
                     isDraft = isDraft,
+                    isAutoDraft = isAutoDraft,
                     imageUri = imageUri.trim(),
                     textAlign = textAlign,
                     textIndent = textIndent,
@@ -160,6 +163,7 @@ class SentenceRepository(
                         note = item.optString("note").trim(),
                         isFavorite = item.optBoolean("isFavorite", false),
                         isDraft = item.optBoolean("isDraft", false),
+                        isAutoDraft = item.optBoolean("isAutoDraft", false),
                         isDeleted = item.optBoolean("isDeleted", false),
                         deletedAt = item.optLong("deletedAt", 0L),
                         imageUri = item.optString("imageUri").trim(),
@@ -196,6 +200,11 @@ class SentenceRepository(
     suspend fun deletePermanently(entry: SentenceEntry) {
         albumDao.removeSentenceFromAllAlbums(entry.id)
         dao.delete(entry)
+    }
+
+    suspend fun deletePermanentlyById(id: Long) {
+        albumDao.removeSentenceFromAllAlbums(id)
+        dao.deleteById(id)
     }
 
     suspend fun emptyTrash(entries: List<SentenceEntry>) {
@@ -341,6 +350,7 @@ private fun List<SentenceEntry>.toBackupJson(): String {
       "note": "${entry.note.jsonEscape()}",
       "isFavorite": ${entry.isFavorite},
       "isDraft": ${entry.isDraft},
+      "isAutoDraft": ${entry.isAutoDraft},
       "isDeleted": ${entry.isDeleted},
       "deletedAt": ${entry.deletedAt},
       "imageUri": "${entry.imageUri.jsonEscape()}",

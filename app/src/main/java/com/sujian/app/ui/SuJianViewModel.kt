@@ -43,6 +43,10 @@ data class AlbumSummary(
     val sentenceCount: Int
 )
 
+data class AutoDraftPrompt(
+    val draftId: Long
+)
+
 data class EditorState(
     val editing: SentenceEntry? = null,
     val body: String = "",
@@ -73,6 +77,7 @@ data class SuJianUiState(
     val searchScope: SearchScope = SearchScope.All,
     val favoritesOnly: Boolean = false,
     val editor: EditorState? = null,
+    val autoDraftPrompt: AutoDraftPrompt? = null,
     val tagOptions: List<TagItem> = defaultTagOptions,
     val sourceOptions: List<SourceItem> = defaultSourceOptions,
     val backupPath: String = "",
@@ -113,6 +118,7 @@ class SuJianViewModel(private val repository: SentenceRepository) : ViewModel() 
     private val profile = MutableStateFlow(repository.getProfile())
     private val backupStatus = MutableStateFlow<BackupStatus?>(null)
     private val importStatus = MutableStateFlow<ImportStatus?>(null)
+    private val autoDraftPrompt = MutableStateFlow<AutoDraftPrompt?>(null)
 
     init {
         viewModelScope.launch {
@@ -174,8 +180,15 @@ class SuJianViewModel(private val repository: SentenceRepository) : ViewModel() 
         )
     }
 
-    val uiState: StateFlow<SuJianUiState> = combine(
+    private val contentWithPrompt = combine(
         contentState,
+        autoDraftPrompt
+    ) { state, draftPrompt ->
+        state.copy(autoDraftPrompt = draftPrompt)
+    }
+
+    val uiState: StateFlow<SuJianUiState> = combine(
+        contentWithPrompt,
         backupPath,
         profile,
         backupStatus,
@@ -221,10 +234,12 @@ class SuJianViewModel(private val repository: SentenceRepository) : ViewModel() 
     }
 
     fun startCreate() {
+        autoDraftPrompt.value = null
         editor.value = EditorState()
     }
 
     fun startEdit(entry: SentenceEntry) {
+        autoDraftPrompt.value = null
         val linkedAlbumIds = uiState.value.albumRefs
             .filter { it.sentenceId == entry.id }
             .map { it.albumId }
@@ -251,6 +266,38 @@ class SuJianViewModel(private val repository: SentenceRepository) : ViewModel() 
     }
 
     fun dismissEditor() {
+        autoDraftPrompt.value = null
+        editor.value = null
+    }
+
+    fun requestExitEditor() {
+        if (autoDraftPrompt.value != null) return
+        val current = editor.value ?: return
+        if (!current.canSave) {
+            editor.value = null
+            return
+        }
+
+        viewModelScope.launch {
+            val draftId = saveDraftInternal(current, isAutoDraft = true)
+            if (draftId > 0L) {
+                autoDraftPrompt.value = AutoDraftPrompt(draftId)
+            } else {
+                editor.value = null
+            }
+        }
+    }
+
+    fun continueEditingAfterAutoDraft() {
+        val prompt = autoDraftPrompt.value ?: return
+        viewModelScope.launch {
+            repository.deletePermanentlyById(prompt.draftId)
+            autoDraftPrompt.value = null
+        }
+    }
+
+    fun keepAutoDraftAndExit() {
+        autoDraftPrompt.value = null
         editor.value = null
     }
 
@@ -273,6 +320,7 @@ class SuJianViewModel(private val repository: SentenceRepository) : ViewModel() 
                 note = current.note,
                 isFavorite = current.isFavorite,
                 isDraft = false,
+                isAutoDraft = false,
                 imageUri = current.imageUri,
                 textAlign = current.textAlign,
                 textIndent = current.textIndent,
@@ -283,6 +331,7 @@ class SuJianViewModel(private val repository: SentenceRepository) : ViewModel() 
                 isUnderline = current.isUnderline
             )
             syncSentenceAlbums(sentenceId, current.selectedAlbumIds)
+            autoDraftPrompt.value = null
             editor.value = null
         }
     }
@@ -292,28 +341,39 @@ class SuJianViewModel(private val repository: SentenceRepository) : ViewModel() 
         if (!current.canSave) return
 
         viewModelScope.launch {
-            val sentenceId = repository.save(
-                current = current.editing,
-                body = current.body,
-                tags = current.selectedTags.joinToString(",") { it.name },
-                tagCategories = current.selectedTags.joinToString("|") { "${it.name}=${it.category}" },
-                source = current.source?.name.orEmpty(),
-                sourceCategory = current.source?.category.orEmpty(),
-                note = current.note,
-                isFavorite = current.isFavorite,
-                isDraft = true,
-                imageUri = current.imageUri,
-                textAlign = current.textAlign,
-                textIndent = current.textIndent,
-                textColor = current.textColor,
-                textSize = current.textSize,
-                isBold = current.isBold,
-                isItalic = current.isItalic,
-                isUnderline = current.isUnderline
-            )
-            syncSentenceAlbums(sentenceId, current.selectedAlbumIds)
+            saveDraftInternal(current, isAutoDraft = false)
+            autoDraftPrompt.value = null
             editor.value = null
         }
+    }
+
+    private suspend fun saveDraftInternal(
+        current: EditorState,
+        isAutoDraft: Boolean
+    ): Long {
+        val target = if (isAutoDraft) null else current.editing?.takeIf { it.isDraft }
+        val sentenceId = repository.save(
+            current = target,
+            body = current.body,
+            tags = current.selectedTags.joinToString(",") { it.name },
+            tagCategories = current.selectedTags.joinToString("|") { "${it.name}=${it.category}" },
+            source = current.source?.name.orEmpty(),
+            sourceCategory = current.source?.category.orEmpty(),
+            note = current.note,
+            isFavorite = current.isFavorite,
+            isDraft = true,
+            isAutoDraft = isAutoDraft,
+            imageUri = current.imageUri,
+            textAlign = current.textAlign,
+            textIndent = current.textIndent,
+            textColor = current.textColor,
+            textSize = current.textSize,
+            isBold = current.isBold,
+            isItalic = current.isItalic,
+            isUnderline = current.isUnderline
+        )
+        syncSentenceAlbums(sentenceId, current.selectedAlbumIds)
+        return sentenceId
     }
 
     private suspend fun syncSentenceAlbums(sentenceId: Long, selectedAlbumIds: Set<Long>) {

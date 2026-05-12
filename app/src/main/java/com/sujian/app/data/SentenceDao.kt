@@ -24,11 +24,17 @@ interface SentenceDao {
     @Query("SELECT COUNT(*) FROM sentences WHERE stableId = :stableId")
     suspend fun countByStableId(stableId: String): Int
 
+    @Query("SELECT * FROM sentences WHERE id = :id LIMIT 1")
+    suspend fun findById(id: Long): SentenceEntry?
+
     @Update
     suspend fun update(entry: SentenceEntry)
 
     @Delete
     suspend fun delete(entry: SentenceEntry)
+
+    @Query("DELETE FROM sentences WHERE id = :id")
+    suspend fun deleteById(id: Long)
 
     @Query("DELETE FROM sentences WHERE isDeleted = 1 AND deletedAt < :cutoff")
     suspend fun deleteTrashOlderThan(cutoff: Long)
