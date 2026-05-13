@@ -110,6 +110,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -163,6 +164,7 @@ fun SuJianApp(viewModel: SuJianViewModel) {
     var currentAlbumId by remember { mutableStateOf<Long?>(null) }
     var currentSentenceDetailId by remember { mutableStateOf<Long?>(null) }
     var detailReturnPage by remember { mutableStateOf(MainPage.Home) }
+    var reportReturnPage by remember { mutableStateOf(MainPage.Mine) }
     var pendingPrivateAlbum by remember { mutableStateOf<AlbumEntry?>(null) }
     var unlockedPrivateAlbumIds by remember { mutableStateOf(emptySet<Long>()) }
 
@@ -187,6 +189,10 @@ fun SuJianApp(viewModel: SuJianViewModel) {
             onToggleFavorites = viewModel::toggleFavoritesOnly,
             onCreate = viewModel::startCreate,
             onNavigate = { page -> currentPage = page },
+            onOpenReport = { returnPage ->
+                reportReturnPage = returnPage
+                currentPage = MainPage.YearReport
+            },
             onEdit = viewModel::startEdit,
             onToggleFavorite = viewModel::toggleFavorite,
             onDelete = viewModel::delete,
@@ -219,6 +225,7 @@ fun SuJianApp(viewModel: SuJianViewModel) {
             currentAlbumId = currentAlbumId,
             currentSentenceDetailId = currentSentenceDetailId,
             detailReturnPage = detailReturnPage,
+            reportReturnPage = reportReturnPage,
             onCreateAlbum = viewModel::createAlbum,
             onRenameAlbum = viewModel::renameAlbum,
             onUpdateAlbum = viewModel::updateAlbum,
@@ -439,6 +446,7 @@ private fun SuJianScreen(
     onToggleFavorites: () -> Unit,
     onCreate: () -> Unit,
     onNavigate: (MainPage) -> Unit,
+    onOpenReport: (MainPage) -> Unit,
     onEdit: (SentenceEntry) -> Unit,
     onToggleFavorite: (SentenceEntry) -> Unit,
     onDelete: (SentenceEntry) -> Unit,
@@ -460,6 +468,7 @@ private fun SuJianScreen(
     currentAlbumId: Long?,
     currentSentenceDetailId: Long?,
     detailReturnPage: MainPage,
+    reportReturnPage: MainPage,
     onCreateAlbum: (String) -> Unit,
     onRenameAlbum: (AlbumEntry, String) -> Unit,
     onUpdateAlbum: (AlbumEntry) -> Unit,
@@ -523,7 +532,8 @@ private fun SuJianScreen(
                 onAlbumClick = onOpenAlbum,
                 onCreateAlbum = onCreateAlbum,
                 onTagManagementClick = { onNavigate(MainPage.TagSentences) },
-                onSourceManagementClick = { onNavigate(MainPage.SourceSentences) }
+                onSourceManagementClick = { onNavigate(MainPage.SourceSentences) },
+                onReportClick = { onOpenReport(MainPage.Sentences) }
             )
             MainPage.AlbumDetail -> {
                 val album = uiState.albums.firstOrNull { it.id == currentAlbumId }
@@ -534,7 +544,8 @@ private fun SuJianScreen(
                         onAlbumClick = onOpenAlbum,
                         onCreateAlbum = onCreateAlbum,
                         onTagManagementClick = { onNavigate(MainPage.TagSentences) },
-                        onSourceManagementClick = { onNavigate(MainPage.SourceSentences) }
+                        onSourceManagementClick = { onNavigate(MainPage.SourceSentences) },
+                        onReportClick = { onOpenReport(MainPage.Sentences) }
                     )
                 } else {
                     AlbumDetailScreen(
@@ -597,7 +608,7 @@ private fun SuJianScreen(
                 onTagSentencesClick = { onNavigate(MainPage.TagSentences) },
                 onSourceSentencesClick = { onNavigate(MainPage.SourceSentences) },
                 onAboutClick = { onNavigate(MainPage.About) },
-                onYearReportClick = { onNavigate(MainPage.YearReport) }
+                onYearReportClick = { onOpenReport(MainPage.Mine) }
             )
             MainPage.Drafts -> SentenceListScreen(
                 title = "草稿箱",
@@ -706,7 +717,7 @@ private fun SuJianScreen(
                 entries = uiState.allEntries,
                 profile = uiState.profile,
                 modifier = Modifier.padding(padding),
-                onBack = { onNavigate(MainPage.Mine) }
+                onBack = { onNavigate(reportReturnPage) }
             )
             MainPage.Backup -> BackupScreen(
                 modifier = Modifier.padding(padding),
@@ -899,23 +910,33 @@ private fun ManagementActionSection(
     tagCount: Int,
     sourceCount: Int,
     onTagManagementClick: () -> Unit,
-    onSourceManagementClick: () -> Unit
+    onSourceManagementClick: () -> Unit,
+    onReportClick: () -> Unit
 ) {
     SectionCard(title = "管理") {
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                ManagementActionButton(
+                    title = "标签管理",
+                    subtitle = "$tagCount 个标签",
+                    icon = { Icon(Icons.Default.Label, contentDescription = null) },
+                    modifier = Modifier.weight(1f),
+                    onClick = onTagManagementClick
+                )
+                ManagementActionButton(
+                    title = "来源管理",
+                    subtitle = "$sourceCount 个来源",
+                    icon = { Icon(Icons.Default.LibraryBooks, contentDescription = null) },
+                    modifier = Modifier.weight(1f),
+                    onClick = onSourceManagementClick
+                )
+            }
             ManagementActionButton(
-                title = "标签管理",
-                subtitle = "$tagCount 个标签",
-                icon = { Icon(Icons.Default.Label, contentDescription = null) },
-                modifier = Modifier.weight(1f),
-                onClick = onTagManagementClick
-            )
-            ManagementActionButton(
-                title = "来源管理",
-                subtitle = "$sourceCount 个来源",
-                icon = { Icon(Icons.Default.LibraryBooks, contentDescription = null) },
-                modifier = Modifier.weight(1f),
-                onClick = onSourceManagementClick
+                title = "报告中心",
+                subtitle = "周报、月报、年报",
+                icon = { Icon(Icons.Default.CalendarToday, contentDescription = null) },
+                modifier = Modifier.fillMaxWidth(),
+                onClick = onReportClick
             )
         }
     }
@@ -1171,7 +1192,8 @@ private fun SentenceManagementScreen(
     onAlbumClick: (AlbumEntry) -> Unit,
     onCreateAlbum: (String) -> Unit,
     onTagManagementClick: () -> Unit,
-    onSourceManagementClick: () -> Unit
+    onSourceManagementClick: () -> Unit,
+    onReportClick: () -> Unit
 ) {
     var showCreateDialog by remember { mutableStateOf(false) }
 
@@ -1210,7 +1232,8 @@ private fun SentenceManagementScreen(
                 tagCount = uiState.tagOptions.size,
                 sourceCount = uiState.sourceOptions.size,
                 onTagManagementClick = onTagManagementClick,
-                onSourceManagementClick = onSourceManagementClick
+                onSourceManagementClick = onSourceManagementClick,
+                onReportClick = onReportClick
             )
         }
         item {
@@ -2287,6 +2310,18 @@ private enum class YearReportLayout(val label: String, val columns: Int) {
     TwelveByThirtyOne("12×31", 1)
 }
 
+private enum class ReportType {
+    Week,
+    Month,
+    Year
+}
+
+private data class ReportMetric(
+    val label: String,
+    val value: String,
+    val hint: String
+)
+
 private fun yearReportLayoutLabel(layout: YearReportLayout): String = when (layout) {
     YearReportLayout.ThreeByFour -> "3×4"
     YearReportLayout.FourByThree -> "4×3"
@@ -2299,6 +2334,18 @@ private fun yearReportLayoutColumns(layout: YearReportLayout): Int = when (layou
     YearReportLayout.TwelveByThirtyOne -> 1
 }
 
+private fun reportTypeLabel(type: ReportType): String = when (type) {
+    ReportType.Week -> "周报"
+    ReportType.Month -> "月报"
+    ReportType.Year -> "年报"
+}
+
+private fun reportBackgroundRes(type: ReportType): Int = when (type) {
+    ReportType.Week -> R.drawable.report_bg_week
+    ReportType.Month -> R.drawable.report_bg_month
+    ReportType.Year -> R.drawable.report_bg_year
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun YearReportScreen(
@@ -2308,19 +2355,25 @@ private fun YearReportScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
-    val currentYear = Calendar.getInstance(Locale.CHINA).get(Calendar.YEAR)
+    val now = Calendar.getInstance(Locale.CHINA)
+    val currentYear = now.get(Calendar.YEAR)
     val availableYears = remember(entries) {
         (entries.map {
             Calendar.getInstance(Locale.CHINA).apply { timeInMillis = it.createdAt }.get(Calendar.YEAR)
         } + currentYear).distinct().sortedDescending()
     }
+    var reportType by remember { mutableStateOf(ReportType.Week) }
     var selectedYear by remember(availableYears) { mutableStateOf(availableYears.firstOrNull() ?: currentYear) }
+    var selectedAnchorMillis by remember { mutableStateOf(now.timeInMillis) }
     var yearMenuOpen by remember { mutableStateOf(false) }
     var filterOpen by remember { mutableStateOf(false) }
     var favoriteOnly by remember { mutableStateOf(false) }
     var selectedSources by remember { mutableStateOf<Set<String>>(emptySet()) }
     var selectedTags by remember { mutableStateOf<Set<String>>(emptySet()) }
     var layout by remember { mutableStateOf(YearReportLayout.ThreeByFour) }
+    val periodLabel = remember(reportType, selectedYear, selectedAnchorMillis) {
+        reportPeriodLabel(reportType, selectedYear, selectedAnchorMillis)
+    }
 
     val sourceOptions = remember(entries) {
         entries.filter { it.source.isNotBlank() }
@@ -2333,16 +2386,16 @@ private fun YearReportScreen(
             .distinctBy { tagKey(it) }
             .sortedWith(compareBy<TagItem> { it.category }.thenBy { it.name })
     }
-    val filteredEntries = remember(entries, selectedYear, favoriteOnly, selectedSources, selectedTags) {
+    val filteredEntries = remember(entries, reportType, selectedYear, selectedAnchorMillis, favoriteOnly, selectedSources, selectedTags) {
         entries.filter { entry ->
-            val calendar = Calendar.getInstance(Locale.CHINA).apply { timeInMillis = entry.createdAt }
-            val yearMatched = calendar.get(Calendar.YEAR) == selectedYear
+            val periodMatched = entryInReportPeriod(entry, reportType, selectedYear, selectedAnchorMillis)
             val favoriteMatched = !favoriteOnly || entry.isFavorite
             val sourceMatched = selectedSources.isEmpty() || sourceKey(entry.source, entry.sourceCategory) in selectedSources
             val tagMatched = selectedTags.isEmpty() || parseTags(entry.tags, entry.tagCategories).any { tagKey(it) in selectedTags }
-            yearMatched && favoriteMatched && sourceMatched && tagMatched
+            periodMatched && favoriteMatched && sourceMatched && tagMatched
         }
     }
+    val reportMetrics = remember(filteredEntries) { buildReportMetrics(filteredEntries) }
     val hasFilter = favoriteOnly || selectedSources.isNotEmpty() || selectedTags.isNotEmpty()
 
     if (filterOpen) {
@@ -2360,7 +2413,7 @@ private fun YearReportScreen(
                     }
                 ) { Text("清空") }
             },
-            title = { Text("筛选热力图") },
+            title = { Text("筛选报告") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     FilterChip(
@@ -2412,12 +2465,15 @@ private fun YearReportScreen(
                 title = {
                     Box {
                         Row(
-                            modifier = Modifier.clickable { yearMenuOpen = true },
+                            modifier = Modifier.clickable(enabled = reportType == ReportType.Year) { yearMenuOpen = true },
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Text("$selectedYear 年报")
-                            Icon(Icons.Default.ExpandMore, contentDescription = "选择年份", modifier = Modifier.size(20.dp))
+                            Text("报告中心")
+                            if (reportType == ReportType.Year) {
+                                Text("· $selectedYear 年", style = MaterialTheme.typography.bodyMedium)
+                                Icon(Icons.Default.ExpandMore, contentDescription = "选择年份", modifier = Modifier.size(20.dp))
+                            }
                         }
                         DropdownMenu(expanded = yearMenuOpen, onDismissRequest = { yearMenuOpen = false }) {
                             availableYears.forEach { year ->
@@ -2441,17 +2497,25 @@ private fun YearReportScreen(
                         )
                     }
                     IconButton(onClick = {
-                        val uri = saveYearReportImage(context, selectedYear, profile, filteredEntries, layout)
-                        Toast.makeText(context, if (uri != null) "年报图片已保存到相册" else "保存失败", Toast.LENGTH_SHORT).show()
+                        if (reportType == ReportType.Year) {
+                            val uri = saveYearReportImage(context, selectedYear, profile, filteredEntries, layout)
+                            Toast.makeText(context, if (uri != null) "年报图片已保存到相册" else "保存失败", Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(context, "周报、月报图片导出会在海报模板阶段统一完善", Toast.LENGTH_SHORT).show()
+                        }
                     }) {
                         Icon(Icons.Default.FileDownload, contentDescription = "保存图片")
                     }
                     IconButton(onClick = {
-                        val uri = saveYearReportImage(context, selectedYear, profile, filteredEntries, layout)
-                        if (uri != null) {
-                            shareImage(context, uri)
+                        if (reportType == ReportType.Year) {
+                            val uri = saveYearReportImage(context, selectedYear, profile, filteredEntries, layout)
+                            if (uri != null) {
+                                shareImage(context, uri)
+                            } else {
+                                Toast.makeText(context, "生成分享图片失败", Toast.LENGTH_SHORT).show()
+                            }
                         } else {
-                            Toast.makeText(context, "生成分享图片失败", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, "周报、月报分享图会在海报模板阶段统一完善", Toast.LENGTH_SHORT).show()
                         }
                     }) {
                         Icon(Icons.Default.Share, contentDescription = "分享")
@@ -2461,66 +2525,272 @@ private fun YearReportScreen(
             )
         },
         bottomBar = {
-            Surface(color = MaterialTheme.colorScheme.surface, shadowElevation = 6.dp) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(horizontal = 28.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    listOf(
-                        YearReportLayout.ThreeByFour,
-                        YearReportLayout.FourByThree,
-                        YearReportLayout.TwelveByThirtyOne
-                    ).forEach { option ->
-                        FilterChip(
-                            selected = layout == option,
-                            onClick = { layout = option },
-                            label = { Text(yearReportLayoutLabel(option)) },
-                            modifier = Modifier.weight(1f)
-                        )
+            if (reportType == ReportType.Year) {
+                Surface(color = MaterialTheme.colorScheme.surface, shadowElevation = 6.dp) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 28.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(
+                            YearReportLayout.ThreeByFour,
+                            YearReportLayout.FourByThree,
+                            YearReportLayout.TwelveByThirtyOne
+                        ).forEach { option ->
+                            FilterChip(
+                                selected = layout == option,
+                                onClick = { layout = option },
+                                label = { Text(yearReportLayoutLabel(option)) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                     }
                 }
             }
         },
         containerColor = MaterialTheme.colorScheme.background
     ) { padding ->
-        LazyColumn(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .padding(horizontal = 16.dp),
-            contentPadding = PaddingValues(top = 16.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
-            item { YearReportProfile(profile) }
-            val months = (0..11).toList()
-            when (layout) {
-                YearReportLayout.ThreeByFour, YearReportLayout.FourByThree -> {
-                    val columnCount = yearReportLayoutColumns(layout)
-                    items(months.chunked(columnCount)) { rowMonths ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-                            rowMonths.forEach { month ->
+            Image(
+                painter = painterResource(id = reportBackgroundRes(reportType)),
+                contentDescription = null,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .alpha(0.22f),
+                contentScale = ContentScale.Crop
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.background.copy(alpha = 0.72f))
+            )
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp),
+                contentPadding = PaddingValues(top = 16.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp)
+            ) {
+                item { YearReportProfile(profile) }
+                item {
+                    ReportTypeTabs(
+                        selected = reportType,
+                        onSelect = { reportType = it }
+                    )
+                }
+                item {
+                    ReportPeriodCard(
+                        type = reportType,
+                        periodLabel = periodLabel,
+                        onPrevious = {
+                            if (reportType == ReportType.Year) {
+                                selectedYear -= 1
+                            } else {
+                                selectedAnchorMillis = shiftReportAnchor(reportType, selectedAnchorMillis, -1)
+                            }
+                        },
+                        onNext = {
+                            if (reportType == ReportType.Year) {
+                                selectedYear += 1
+                            } else {
+                                selectedAnchorMillis = shiftReportAnchor(reportType, selectedAnchorMillis, 1)
+                            }
+                        }
+                    )
+                }
+                item { ReportMetricGrid(reportMetrics) }
+                when (reportType) {
+                    ReportType.Week -> {
+                        item { WeekReportHeatmap(entries = filteredEntries, anchorMillis = selectedAnchorMillis) }
+                    }
+                    ReportType.Month -> {
+                        item {
+                            val calendar = Calendar.getInstance(Locale.CHINA).apply { timeInMillis = selectedAnchorMillis }
+                            ReportHeatmapCard(title = "月度热力图") {
                                 YearReportMonthHeatmap(
-                                    data = monthHeatmap(filteredEntries, selectedYear, month),
-                                    modifier = Modifier.weight(1f)
+                                    data = monthHeatmap(filteredEntries, calendar.get(Calendar.YEAR), calendar.get(Calendar.MONTH)),
+                                    modifier = Modifier.fillMaxWidth(),
+                                    compact = false
                                 )
                             }
-                            repeat(columnCount - rowMonths.size) {
-                                Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                    ReportType.Year -> {
+                        val months = (0..11).toList()
+                        when (layout) {
+                            YearReportLayout.ThreeByFour, YearReportLayout.FourByThree -> {
+                                val columnCount = yearReportLayoutColumns(layout)
+                                items(months.chunked(columnCount)) { rowMonths ->
+                                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+                                        rowMonths.forEach { month ->
+                                            YearReportMonthHeatmap(
+                                                data = monthHeatmap(filteredEntries, selectedYear, month),
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+                                        repeat(columnCount - rowMonths.size) {
+                                            Spacer(modifier = Modifier.weight(1f))
+                                        }
+                                    }
+                                }
+                            }
+                            YearReportLayout.TwelveByThirtyOne -> {
+                                items(months) { month ->
+                                    YearReportMonthHeatmap(
+                                        data = monthHeatmap(filteredEntries, selectedYear, month),
+                                        modifier = Modifier.fillMaxWidth(),
+                                        compact = false
+                                    )
+                                }
                             }
                         }
                     }
                 }
-                YearReportLayout.TwelveByThirtyOne -> {
-                    items(months) { month ->
-                        YearReportMonthHeatmap(
-                            data = monthHeatmap(filteredEntries, selectedYear, month),
-                            modifier = Modifier.fillMaxWidth(),
-                            compact = false
-                        )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReportTypeTabs(
+    selected: ReportType,
+    onSelect: (ReportType) -> Unit
+) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+        listOf(ReportType.Week, ReportType.Month, ReportType.Year).forEach { type ->
+            FilterChip(
+                selected = selected == type,
+                onClick = { onSelect(type) },
+                label = { Text(reportTypeLabel(type)) },
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun ReportPeriodCard(
+    type: ReportType,
+    periodLabel: String,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit
+) {
+    Card(
+        shape = RoundedCornerShape(8.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.surfaceVariant)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            IconButton(onClick = onPrevious) {
+                Icon(Icons.Default.ArrowBack, contentDescription = "上一${reportTypeLabel(type)}")
+            }
+            Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(reportTypeLabel(type), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                Text(periodLabel, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+            }
+            IconButton(onClick = onNext) {
+                Icon(Icons.Default.ChevronRight, contentDescription = "下一${reportTypeLabel(type)}")
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReportMetricGrid(metrics: List<ReportMetric>) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        metrics.chunked(2).forEach { row ->
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                row.forEach { metric ->
+                    ReportMetricCard(metric = metric, modifier = Modifier.weight(1f))
+                }
+                if (row.size == 1) {
+                    Spacer(modifier = Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReportMetricCard(metric: ReportMetric, modifier: Modifier = Modifier) {
+    Card(
+        modifier = modifier,
+        shape = RoundedCornerShape(8.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f)),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.surfaceVariant)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(92.dp)
+                .padding(12.dp),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(metric.label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(metric.value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(metric.hint, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
+private fun ReportHeatmapCard(
+    title: String,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Card(
+        shape = RoundedCornerShape(8.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f)),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.surfaceVariant)
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            content()
+        }
+    }
+}
+
+@Composable
+private fun WeekReportHeatmap(entries: List<SentenceEntry>, anchorMillis: Long) {
+    val days = remember(anchorMillis) { weekDayStarts(anchorMillis) }
+    val counts = remember(entries, anchorMillis) {
+        days.associateWith { dayStart ->
+            entries.count { it.createdAt >= dayStart && it.createdAt < dayStart + 24L * 60L * 60L * 1000L }
+        }
+    }
+    val maxCount = counts.values.maxOrNull()?.coerceAtLeast(1) ?: 1
+    ReportHeatmapCard(title = "周度热力图") {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            days.forEach { day ->
+                val count = counts[day] ?: 0
+                val alpha = if (count == 0) 0.18f else 0.34f + count.toFloat() / maxCount * 0.56f
+                Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(42.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(
+                                if (count == 0) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                                else MaterialTheme.colorScheme.primary.copy(alpha = alpha.coerceIn(0.34f, 0.9f))
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(count.toString(), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                     }
+                    Text(SimpleDateFormat("E", Locale.CHINA).format(Date(day)), style = MaterialTheme.typography.labelSmall)
                 }
             }
         }
@@ -4411,6 +4681,96 @@ private fun sourceKey(name: String, category: String): String {
 
 private fun tagKey(tag: TagItem): String {
     return "${tag.category}:${tag.name}"
+}
+
+private fun entryInReportPeriod(
+    entry: SentenceEntry,
+    type: ReportType,
+    selectedYear: Int,
+    anchorMillis: Long
+): Boolean {
+    val calendar = Calendar.getInstance(Locale.CHINA).apply { timeInMillis = entry.createdAt }
+    return when (type) {
+        ReportType.Year -> calendar.get(Calendar.YEAR) == selectedYear
+        ReportType.Month -> {
+            val anchor = Calendar.getInstance(Locale.CHINA).apply { timeInMillis = anchorMillis }
+            calendar.get(Calendar.YEAR) == anchor.get(Calendar.YEAR) &&
+                calendar.get(Calendar.MONTH) == anchor.get(Calendar.MONTH)
+        }
+        ReportType.Week -> {
+            val start = weekStartMillis(anchorMillis)
+            entry.createdAt >= start && entry.createdAt < start + 7L * 24L * 60L * 60L * 1000L
+        }
+    }
+}
+
+private fun reportPeriodLabel(type: ReportType, selectedYear: Int, anchorMillis: Long): String {
+    return when (type) {
+        ReportType.Year -> "$selectedYear 年"
+        ReportType.Month -> SimpleDateFormat("yyyy 年 M 月", Locale.CHINA).format(Date(anchorMillis))
+        ReportType.Week -> {
+            val days = weekDayStarts(anchorMillis)
+            val start = SimpleDateFormat("M.d", Locale.CHINA).format(Date(days.first()))
+            val end = SimpleDateFormat("M.d", Locale.CHINA).format(Date(days.last()))
+            "$start - $end"
+        }
+    }
+}
+
+private fun shiftReportAnchor(type: ReportType, anchorMillis: Long, amount: Int): Long {
+    return Calendar.getInstance(Locale.CHINA).apply {
+        timeInMillis = anchorMillis
+        when (type) {
+            ReportType.Week -> add(Calendar.WEEK_OF_YEAR, amount)
+            ReportType.Month -> add(Calendar.MONTH, amount)
+            ReportType.Year -> add(Calendar.YEAR, amount)
+        }
+    }.timeInMillis
+}
+
+private fun weekDayStarts(anchorMillis: Long): List<Long> {
+    val start = weekStartMillis(anchorMillis)
+    return (0..6).map { start + it * 24L * 60L * 60L * 1000L }
+}
+
+private fun weekStartMillis(anchorMillis: Long): Long {
+    return Calendar.getInstance(Locale.CHINA).apply {
+        timeInMillis = anchorMillis
+        firstDayOfWeek = Calendar.MONDAY
+        set(Calendar.DAY_OF_WEEK, Calendar.MONDAY)
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
+}
+
+private fun buildReportMetrics(entries: List<SentenceEntry>): List<ReportMetric> {
+    val commonTag = entries
+        .flatMap { parseTags(it.tags, it.tagCategories) }
+        .groupingBy { it.name }
+        .eachCount()
+        .maxByOrNull { it.value }
+    val commonSource = entries
+        .map { it.source.ifBlank { "未标来源" } }
+        .groupingBy { it }
+        .eachCount()
+        .maxByOrNull { it.value }
+    val longest = entries.maxByOrNull { it.body.length }
+    val favoriteCategory = entries
+        .filter { it.isFavorite }
+        .flatMap { parseTags(it.tags, it.tagCategories).map { tag -> tag.category.ifBlank { "未分类" } } }
+        .groupingBy { it }
+        .eachCount()
+        .maxByOrNull { it.value }
+
+    return listOf(
+        ReportMetric("新增数量", "${entries.size}", "本周期写下的句子"),
+        ReportMetric("最常用标签", commonTag?.key ?: "暂无", commonTag?.let { "${it.value} 次" } ?: "还没有标签"),
+        ReportMetric("最常见来源", commonSource?.key ?: "暂无", commonSource?.let { "${it.value} 条" } ?: "还没有来源"),
+        ReportMetric("最长句子", longest?.body?.length?.toString() ?: "0", longest?.body?.take(18) ?: "还没有句子"),
+        ReportMetric("最常收藏类别", favoriteCategory?.key ?: "暂无", favoriteCategory?.let { "${it.value} 条收藏" } ?: "收藏句子暂无类别")
+    )
 }
 
 private fun estimateBackupSizeMb(entries: List<SentenceEntry>): Double {
