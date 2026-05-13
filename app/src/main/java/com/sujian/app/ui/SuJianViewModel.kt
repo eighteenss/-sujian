@@ -8,6 +8,7 @@ import com.sujian.app.data.AlbumSentenceCrossRef
 import com.sujian.app.data.SentenceEntry
 import com.sujian.app.data.SentenceRepository
 import com.sujian.app.data.UserProfile
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -47,6 +48,22 @@ data class AutoDraftPrompt(
     val draftId: Long
 )
 
+data class BackupReminderState(
+    val enabled: Boolean = true,
+    val reminderDays: Int = 30,
+    val lastBackupAt: Long = 0L,
+    val promptVisible: Boolean = false
+) {
+    val nextReminderAt: Long
+        get() = if (lastBackupAt > 0L) lastBackupAt + TimeUnit.DAYS.toMillis(reminderDays.toLong()) else 0L
+
+    fun daysUntilNextReminder(now: Long = System.currentTimeMillis()): Long? {
+        if (!enabled || lastBackupAt <= 0L) return null
+        val remainingMillis = nextReminderAt - now
+        return (remainingMillis / TimeUnit.DAYS.toMillis(1)).coerceAtLeast(0L)
+    }
+}
+
 data class EditorState(
     val editing: SentenceEntry? = null,
     val body: String = "",
@@ -81,6 +98,7 @@ data class SuJianUiState(
     val tagOptions: List<TagItem> = defaultTagOptions,
     val sourceOptions: List<SourceItem> = defaultSourceOptions,
     val backupPath: String = "",
+    val backupReminder: BackupReminderState = BackupReminderState(),
     val profile: UserProfile = UserProfile(),
     val backupStatus: BackupStatus? = null,
     val importStatus: ImportStatus? = null,
@@ -109,12 +127,28 @@ private data class StoredEntries(
     val albumRefs: List<AlbumSentenceCrossRef>
 )
 
+private data class RuntimePrefsState(
+    val backupPath: String,
+    val backupReminder: BackupReminderState,
+    val profile: UserProfile,
+    val backupStatus: BackupStatus?,
+    val importStatus: ImportStatus?
+)
+
 class SuJianViewModel(private val repository: SentenceRepository) : ViewModel() {
     private val query = MutableStateFlow("")
     private val searchScope = MutableStateFlow(SearchScope.All)
     private val favoritesOnly = MutableStateFlow(false)
     private val editor = MutableStateFlow<EditorState?>(null)
     private val backupPath = MutableStateFlow(repository.getBackupPath())
+    private val backupReminder = MutableStateFlow(
+        BackupReminderState(
+            enabled = repository.isBackupReminderEnabled(),
+            reminderDays = repository.getBackupReminderDays(),
+            lastBackupAt = repository.getLastBackupAt(),
+            promptVisible = false
+        )
+    )
     private val profile = MutableStateFlow(repository.getProfile())
     private val backupStatus = MutableStateFlow<BackupStatus?>(null)
     private val importStatus = MutableStateFlow<ImportStatus?>(null)
@@ -123,6 +157,7 @@ class SuJianViewModel(private val repository: SentenceRepository) : ViewModel() 
     init {
         viewModelScope.launch {
             repository.cleanupExpiredTrash()
+            refreshBackupReminderPrompt()
         }
     }
 
@@ -187,14 +222,33 @@ class SuJianViewModel(private val repository: SentenceRepository) : ViewModel() 
         state.copy(autoDraftPrompt = draftPrompt)
     }
 
-    val uiState: StateFlow<SuJianUiState> = combine(
-        contentWithPrompt,
+    private val runtimePrefsState = combine(
         backupPath,
+        backupReminder,
         profile,
         backupStatus,
         importStatus
-    ) { state, path, profileState, backup, imported ->
-        state.copy(backupPath = path, profile = profileState, backupStatus = backup, importStatus = imported)
+    ) { path, reminder, profileState, backup, imported ->
+        RuntimePrefsState(
+            backupPath = path,
+            backupReminder = reminder,
+            profile = profileState,
+            backupStatus = backup,
+            importStatus = imported
+        )
+    }
+
+    val uiState: StateFlow<SuJianUiState> = combine(
+        contentWithPrompt,
+        runtimePrefsState
+    ) { state, runtime ->
+        state.copy(
+            backupPath = runtime.backupPath,
+            backupReminder = runtime.backupReminder,
+            profile = runtime.profile,
+            backupStatus = runtime.backupStatus,
+            importStatus = runtime.importStatus
+        )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SuJianUiState())
 
     fun setQuery(value: String) {
@@ -419,6 +473,45 @@ class SuJianViewModel(private val repository: SentenceRepository) : ViewModel() 
         backupPath.value = repository.getBackupPath()
     }
 
+    fun setBackupReminderEnabled(enabled: Boolean) {
+        repository.setBackupReminderEnabled(enabled)
+        backupReminder.update { it.copy(enabled = enabled, promptVisible = false) }
+    }
+
+    fun setBackupReminderDays(days: Int) {
+        val value = days.coerceIn(1, 365)
+        repository.setBackupReminderDays(value)
+        backupReminder.update { it.copy(reminderDays = value, promptVisible = false) }
+        refreshBackupReminderPrompt()
+    }
+
+    fun snoozeBackupReminder() {
+        repository.snoozeBackupReminder(days = 7)
+        backupReminder.update { it.copy(promptVisible = false) }
+    }
+
+    fun openBackupFromReminder() {
+        backupReminder.update { it.copy(promptVisible = false) }
+    }
+
+    private fun refreshBackupReminderPrompt() {
+        val enabled = repository.isBackupReminderEnabled()
+        val reminderDays = repository.getBackupReminderDays()
+        val lastBackupAt = repository.getLastBackupAt()
+        val now = System.currentTimeMillis()
+        val snoozedUntil = repository.getBackupReminderSnoozedUntil()
+        val due = enabled &&
+            lastBackupAt > 0L &&
+            now - lastBackupAt >= TimeUnit.DAYS.toMillis(reminderDays.toLong()) &&
+            now >= snoozedUntil
+        backupReminder.value = BackupReminderState(
+            enabled = enabled,
+            reminderDays = reminderDays,
+            lastBackupAt = lastBackupAt,
+            promptVisible = due
+        )
+    }
+
     fun setProfile(value: UserProfile) {
         repository.setProfile(value)
         profile.value = repository.getProfile()
@@ -432,7 +525,11 @@ class SuJianViewModel(private val repository: SentenceRepository) : ViewModel() 
                 repository.createBackup(entries, backupPath.value)
             }
             backupStatus.value = result.fold(
-                onSuccess = { BackupStatus.Success(it.absolutePath) },
+                onSuccess = {
+                    repository.markBackupCreated()
+                    refreshBackupReminderPrompt()
+                    BackupStatus.Success(it.absolutePath)
+                },
                 onFailure = { BackupStatus.Error(it.message ?: "备份失败") }
             )
         }

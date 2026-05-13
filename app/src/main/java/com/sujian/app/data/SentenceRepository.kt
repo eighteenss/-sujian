@@ -42,6 +42,35 @@ class SentenceRepository(
         prefs.edit().putString("backup_path", path.trim().ifBlank { defaultBackupPath }).apply()
     }
 
+    fun getLastBackupAt(): Long = prefs.getLong("last_backup_at", 0L)
+
+    fun markBackupCreated(timeMillis: Long = System.currentTimeMillis()) {
+        prefs.edit()
+            .putLong("last_backup_at", timeMillis)
+            .putLong("backup_reminder_snoozed_until", 0L)
+            .apply()
+    }
+
+    fun isBackupReminderEnabled(): Boolean = prefs.getBoolean("backup_reminder_enabled", true)
+
+    fun setBackupReminderEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("backup_reminder_enabled", enabled).apply()
+    }
+
+    fun getBackupReminderDays(): Int = prefs.getInt("backup_reminder_days", 30).coerceIn(1, 365)
+
+    fun setBackupReminderDays(days: Int) {
+        prefs.edit().putInt("backup_reminder_days", days.coerceIn(1, 365)).apply()
+    }
+
+    fun getBackupReminderSnoozedUntil(): Long = prefs.getLong("backup_reminder_snoozed_until", 0L)
+
+    fun snoozeBackupReminder(days: Int = 7) {
+        prefs.edit()
+            .putLong("backup_reminder_snoozed_until", System.currentTimeMillis() + days.coerceAtLeast(1) * DayMillis)
+            .apply()
+    }
+
     fun getProfile(): UserProfile {
         return UserProfile(
             avatarUri = profilePrefs.getString("avatar_uri", null).orEmpty(),
@@ -311,7 +340,8 @@ data class UserProfile(
 const val DefaultUsername = "采风人_001"
 const val DefaultTagline = "唯爱此清洁，开言点素笺。"
 const val DefaultGender = "保密"
-const val TrashRetentionMillis = 30L * 24L * 60L * 60L * 1000L
+const val DayMillis = 24L * 60L * 60L * 1000L
+const val TrashRetentionMillis = 30L * DayMillis
 
 private fun todayStartMillis(): Long {
     return Calendar.getInstance(Locale.CHINA).apply {

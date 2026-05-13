@@ -94,6 +94,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -188,6 +189,8 @@ fun SuJianApp(viewModel: SuJianViewModel) {
             onBackup = viewModel::createBackup,
             onImportBackup = viewModel::importBackup,
             onBackupPathChange = viewModel::setBackupPath,
+            onBackupReminderEnabledChange = viewModel::setBackupReminderEnabled,
+            onBackupReminderDaysChange = viewModel::setBackupReminderDays,
             onProfileSave = viewModel::setProfile,
             onClearBackupStatus = viewModel::clearBackupStatus,
             onClearImportStatus = viewModel::clearImportStatus,
@@ -229,6 +232,17 @@ fun SuJianApp(viewModel: SuJianViewModel) {
         AutoDraftExitDialog(
             onContinueEditing = viewModel::continueEditingAfterAutoDraft,
             onExit = viewModel::keepAutoDraftAndExit
+        )
+    }
+
+    if (uiState.backupReminder.promptVisible && editorState == null) {
+        BackupReminderDialog(
+            reminderDays = uiState.backupReminder.reminderDays,
+            onGoBackup = {
+                viewModel.openBackupFromReminder()
+                currentPage = MainPage.Backup
+            },
+            onSnooze = viewModel::snoozeBackupReminder
         )
     }
 }
@@ -286,6 +300,29 @@ private fun AutoDraftExitDialog(
 }
 
 @Composable
+private fun BackupReminderDialog(
+    reminderDays: Int,
+    onGoBackup: () -> Unit,
+    onSnooze: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onSnooze,
+        title = { Text("备份提醒") },
+        text = { Text("距离上次备份已经过去${reminderDays}天啦，记得及时备份哦。") },
+        confirmButton = {
+            Button(onClick = onGoBackup, shape = RoundedCornerShape(8.dp)) {
+                Text("前往备份")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onSnooze) {
+                Text("下次一定")
+            }
+        }
+    )
+}
+
+@Composable
 private fun SuJianScreen(
     currentPage: MainPage,
     uiState: SuJianUiState,
@@ -303,6 +340,8 @@ private fun SuJianScreen(
     onBackup: (List<SentenceEntry>) -> Unit,
     onImportBackup: (String) -> Unit,
     onBackupPathChange: (String) -> Unit,
+    onBackupReminderEnabledChange: (Boolean) -> Unit,
+    onBackupReminderDaysChange: (Int) -> Unit,
     onProfileSave: (UserProfile) -> Unit,
     onClearBackupStatus: () -> Unit,
     onClearImportStatus: () -> Unit,
@@ -545,8 +584,11 @@ private fun SuJianScreen(
                 tagOptions = uiState.tagOptions,
                 sourceOptions = uiState.sourceOptions,
                 backupStatus = uiState.backupStatus,
+                backupReminder = uiState.backupReminder,
                 onBack = { onNavigate(MainPage.Settings) },
                 onBackup = onBackup,
+                onBackupReminderEnabledChange = onBackupReminderEnabledChange,
+                onBackupReminderDaysChange = onBackupReminderDaysChange,
                 onClearBackupStatus = onClearBackupStatus
             )
             MainPage.BackupPath -> BackupPathScreen(
@@ -2796,8 +2838,11 @@ private fun BackupScreen(
     tagOptions: List<TagItem>,
     sourceOptions: List<SourceItem>,
     backupStatus: BackupStatus?,
+    backupReminder: BackupReminderState,
     onBack: () -> Unit,
     onBackup: (List<SentenceEntry>) -> Unit,
+    onBackupReminderEnabledChange: (Boolean) -> Unit,
+    onBackupReminderDaysChange: (Int) -> Unit,
     onClearBackupStatus: () -> Unit
 ) {
     val groups = remember(entries) { entries.toBackupMonthGroups() }
@@ -2878,6 +2923,14 @@ private fun BackupScreen(
             contentPadding = PaddingValues(top = 14.dp, bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            item {
+                BackupReminderSettingsCard(
+                    state = backupReminder,
+                    onEnabledChange = onBackupReminderEnabledChange,
+                    onDaysChange = onBackupReminderDaysChange
+                )
+            }
+
             item {
                 SectionCard(title = "月份选择") {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -2987,6 +3040,68 @@ private fun BackupScreen(
         )
         BackupStatus.Running, null -> Unit
     }
+}
+
+@Composable
+private fun BackupReminderSettingsCard(
+    state: BackupReminderState,
+    onEnabledChange: (Boolean) -> Unit,
+    onDaysChange: (Int) -> Unit
+) {
+    SectionCard(title = "自动备份提醒") {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "上次备份时间：${formatBackupReminderTime(state.lastBackupAt)}",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                if (state.enabled) {
+                    val days = state.daysUntilNextReminder()
+                    Text(
+                        text = if (days == null) "完成一次备份后开始计算下次提醒" else "距下次备份提醒还有 ${days} 天",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            Switch(checked = state.enabled, onCheckedChange = onEnabledChange)
+        }
+
+        if (state.enabled) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("提醒周期", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                OutlinedButton(
+                    onClick = { onDaysChange(state.reminderDays - 1) },
+                    enabled = state.reminderDays > 1,
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Text("-")
+                }
+                Text("${state.reminderDays} 天", style = MaterialTheme.typography.titleSmall)
+                OutlinedButton(
+                    onClick = { onDaysChange(state.reminderDays + 1) },
+                    enabled = state.reminderDays < 365,
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Text("+")
+                }
+            }
+            Text(
+                "可设置范围：1 到 365 天，默认 30 天。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+private fun formatBackupReminderTime(value: Long): String {
+    if (value <= 0L) return "暂无备份记录"
+    return SimpleDateFormat("yyyy年M月d日 HH:mm", Locale.CHINA).format(Date(value))
 }
 
 @Composable
