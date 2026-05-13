@@ -19,6 +19,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,6 +39,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -109,11 +111,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalContext
@@ -126,9 +130,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import com.sujian.app.data.AlbumEntry
 import com.sujian.app.data.AlbumSentenceCrossRef
 import com.sujian.app.data.SentenceEntry
+import com.sujian.app.data.ReminderSettings
 import com.sujian.app.data.UserProfile
 import com.sujian.app.data.DefaultGender
 import com.sujian.app.data.DefaultTagline
@@ -141,7 +147,12 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import kotlin.math.PI
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sin
 import kotlinx.coroutines.delay
 
 @Composable
@@ -191,6 +202,9 @@ fun SuJianApp(viewModel: SuJianViewModel) {
             onBackupPathChange = viewModel::setBackupPath,
             onBackupReminderEnabledChange = viewModel::setBackupReminderEnabled,
             onBackupReminderDaysChange = viewModel::setBackupReminderDays,
+            onAnniversaryReminderEnabledChange = viewModel::setAnniversaryReminderEnabled,
+            onFestivalReminderEnabledChange = viewModel::setFestivalReminderEnabled,
+            onBirthdayReminderEnabledChange = viewModel::setBirthdayReminderEnabled,
             onProfileSave = viewModel::setProfile,
             onClearBackupStatus = viewModel::clearBackupStatus,
             onClearImportStatus = viewModel::clearImportStatus,
@@ -211,7 +225,13 @@ fun SuJianApp(viewModel: SuJianViewModel) {
             onDeleteAlbum = viewModel::deleteAlbum,
             onAddSentenceToAlbum = viewModel::addSentenceToAlbum,
             onRemoveSentenceFromAlbum = viewModel::removeSentenceFromAlbum,
-            onMoveSentenceToAlbum = viewModel::moveSentenceToAlbum
+            onMoveSentenceToAlbum = viewModel::moveSentenceToAlbum,
+            onRenameTag = viewModel::renameTag,
+            onDeleteTag = viewModel::deleteTag,
+            onMergeTag = viewModel::mergeTag,
+            onRenameSource = viewModel::renameSource,
+            onDeleteSource = viewModel::deleteSource,
+            onMergeSource = viewModel::mergeSource
         )
     }
 
@@ -235,6 +255,12 @@ fun SuJianApp(viewModel: SuJianViewModel) {
         )
     }
 
+    LaunchedEffect(currentPage, editorState, uiState.allEntries, uiState.profile, uiState.reminderSettings) {
+        if (currentPage == MainPage.Home && editorState == null) {
+            viewModel.refreshReminderPromptForHome()
+        }
+    }
+
     if (uiState.backupReminder.promptVisible && editorState == null) {
         BackupReminderDialog(
             reminderDays = uiState.backupReminder.reminderDays,
@@ -244,6 +270,15 @@ fun SuJianApp(viewModel: SuJianViewModel) {
             },
             onSnooze = viewModel::snoozeBackupReminder
         )
+    }
+
+    if (!uiState.backupReminder.promptVisible && editorState == null) {
+        uiState.reminderPopup?.let { reminder ->
+            ReminderImageDialog(
+                reminder = reminder,
+                onDismiss = viewModel::dismissCurrentReminder
+            )
+        }
     }
 }
 
@@ -274,7 +309,8 @@ private enum class MainPage {
     DataMigrationGuide,
     OfflinePrivacy,
     Security,
-    AlbumPasswordSecurity
+    AlbumPasswordSecurity,
+    Reminders
 }
 
 @Composable
@@ -323,6 +359,78 @@ private fun BackupReminderDialog(
 }
 
 @Composable
+private fun ReminderImageDialog(
+    reminder: ReminderPopupState,
+    onDismiss: () -> Unit
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(18.dp)
+        ) {
+            Image(
+                painter = painterResource(id = reminder.imageKey.toReminderDrawableRes()),
+                contentDescription = reminder.title,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(9f / 16f)
+                    .clip(RoundedCornerShape(6.dp)),
+                contentScale = ContentScale.Fit
+            )
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.size(48.dp)
+            ) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val stroke = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
+                    drawCircle(color = Color.Black, style = stroke)
+                    drawLine(
+                        color = Color.Black,
+                        start = center.copy(x = size.width * 0.34f, y = size.height * 0.34f),
+                        end = center.copy(x = size.width * 0.66f, y = size.height * 0.66f),
+                        strokeWidth = stroke.width,
+                        cap = StrokeCap.Round
+                    )
+                    drawLine(
+                        color = Color.Black,
+                        start = center.copy(x = size.width * 0.66f, y = size.height * 0.34f),
+                        end = center.copy(x = size.width * 0.34f, y = size.height * 0.66f),
+                        strokeWidth = stroke.width,
+                        cap = StrokeCap.Round
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun String.toReminderDrawableRes(): Int {
+    return when (this) {
+        "birthday" -> R.drawable.reminder_birthday
+        "new_year" -> R.drawable.reminder_new_year
+        "valentine" -> R.drawable.reminder_valentine
+        "arbor_day" -> R.drawable.reminder_arbor_day
+        "qingming" -> R.drawable.reminder_qingming
+        "labor_day" -> R.drawable.reminder_labor_day
+        "youth_day" -> R.drawable.reminder_youth_day
+        "mothers_day" -> R.drawable.reminder_mothers_day
+        "childrens_day" -> R.drawable.reminder_childrens_day
+        "fathers_day" -> R.drawable.reminder_fathers_day
+        "teachers_day" -> R.drawable.reminder_teachers_day
+        "national_day" -> R.drawable.reminder_national_day
+        "christmas" -> R.drawable.reminder_christmas
+        "spring_festival" -> R.drawable.reminder_spring_festival
+        "lantern_festival" -> R.drawable.reminder_lantern_festival
+        "dragon_boat" -> R.drawable.reminder_dragon_boat
+        "qixi" -> R.drawable.reminder_qixi
+        "mid_autumn" -> R.drawable.reminder_mid_autumn
+        "double_ninth" -> R.drawable.reminder_double_ninth
+        "new_year_eve" -> R.drawable.reminder_new_year_eve
+        else -> R.drawable.reminder_new_year
+    }
+}
+
+@Composable
 private fun SuJianScreen(
     currentPage: MainPage,
     uiState: SuJianUiState,
@@ -342,6 +450,9 @@ private fun SuJianScreen(
     onBackupPathChange: (String) -> Unit,
     onBackupReminderEnabledChange: (Boolean) -> Unit,
     onBackupReminderDaysChange: (Int) -> Unit,
+    onAnniversaryReminderEnabledChange: (Boolean) -> Unit,
+    onFestivalReminderEnabledChange: (Boolean) -> Unit,
+    onBirthdayReminderEnabledChange: (Boolean) -> Unit,
     onProfileSave: (UserProfile) -> Unit,
     onClearBackupStatus: () -> Unit,
     onClearImportStatus: () -> Unit,
@@ -355,7 +466,13 @@ private fun SuJianScreen(
     onDeleteAlbum: (AlbumEntry) -> Unit,
     onAddSentenceToAlbum: (Long, Long) -> Unit,
     onRemoveSentenceFromAlbum: (Long, Long) -> Unit,
-    onMoveSentenceToAlbum: (Long, Long, Long) -> Unit
+    onMoveSentenceToAlbum: (Long, Long, Long) -> Unit,
+    onRenameTag: (TagItem, TagItem) -> Unit,
+    onDeleteTag: (TagItem) -> Unit,
+    onMergeTag: (TagItem, TagItem) -> Unit,
+    onRenameSource: (SourceItem, SourceItem) -> Unit,
+    onDeleteSource: (SourceItem) -> Unit,
+    onMergeSource: (SourceItem, SourceItem) -> Unit
 ) {
     Scaffold(
         bottomBar = {
@@ -404,7 +521,9 @@ private fun SuJianScreen(
                 uiState = uiState,
                 modifier = Modifier.padding(padding),
                 onAlbumClick = onOpenAlbum,
-                onCreateAlbum = onCreateAlbum
+                onCreateAlbum = onCreateAlbum,
+                onTagManagementClick = { onNavigate(MainPage.TagSentences) },
+                onSourceManagementClick = { onNavigate(MainPage.SourceSentences) }
             )
             MainPage.AlbumDetail -> {
                 val album = uiState.albums.firstOrNull { it.id == currentAlbumId }
@@ -413,7 +532,9 @@ private fun SuJianScreen(
                         uiState = uiState,
                         modifier = Modifier.padding(padding),
                         onAlbumClick = onOpenAlbum,
-                        onCreateAlbum = onCreateAlbum
+                        onCreateAlbum = onCreateAlbum,
+                        onTagManagementClick = { onNavigate(MainPage.TagSentences) },
+                        onSourceManagementClick = { onNavigate(MainPage.SourceSentences) }
                     )
                 } else {
                     AlbumDetailScreen(
@@ -509,7 +630,8 @@ private fun SuJianScreen(
                 onImportBackupClick = { onNavigate(MainPage.ImportBackup) },
                 onDataMigrationClick = { onNavigate(MainPage.DataMigrationGuide) },
                 onOfflinePrivacyClick = { onNavigate(MainPage.OfflinePrivacy) },
-                onSecurityClick = { onNavigate(MainPage.Security) }
+                onSecurityClick = { onNavigate(MainPage.Security) },
+                onRemindersClick = { onNavigate(MainPage.Reminders) }
             )
             MainPage.AccountSettings -> AccountSettingsScreen(
                 modifier = Modifier.padding(padding),
@@ -547,25 +669,33 @@ private fun SuJianScreen(
                 onDelete = onDelete,
                 onOpenDetail = onOpenSentenceDetail
             )
-            MainPage.TagSentences -> SentenceListScreen(
+            MainPage.TagSentences -> TagManagementScreen(
                 title = "标签管理",
-                entries = uiState.allEntries.filter { splitTags(it.tags).isNotEmpty() },
+                entries = uiState.allEntries,
+                tagOptions = uiState.tagOptions,
                 modifier = Modifier.padding(padding),
-                onBack = { onNavigate(MainPage.Mine) },
-                onEdit = onEdit,
+                onBack = { onNavigate(MainPage.Sentences) },
+                onRename = onRenameTag,
+                onDelete = onDeleteTag,
+                onMerge = onMergeTag,
+                onEditSentence = onEdit,
                 onToggleFavorite = onToggleFavorite,
-                onDelete = onDelete,
-                onOpenDetail = onOpenSentenceDetail
+                onDeleteSentence = onDelete,
+                onOpenSentenceDetail = onOpenSentenceDetail
             )
-            MainPage.SourceSentences -> SentenceListScreen(
+            MainPage.SourceSentences -> SourceManagementScreen(
                 title = "来源管理",
-                entries = uiState.allEntries.filter { it.source.isNotBlank() },
+                entries = uiState.allEntries,
+                sourceOptions = uiState.sourceOptions,
                 modifier = Modifier.padding(padding),
-                onBack = { onNavigate(MainPage.Mine) },
-                onEdit = onEdit,
+                onBack = { onNavigate(MainPage.Sentences) },
+                onRename = onRenameSource,
+                onDelete = onDeleteSource,
+                onMerge = onMergeSource,
+                onEditSentence = onEdit,
                 onToggleFavorite = onToggleFavorite,
-                onDelete = onDelete,
-                onOpenDetail = onOpenSentenceDetail
+                onDeleteSentence = onDelete,
+                onOpenSentenceDetail = onOpenSentenceDetail
             )
             MainPage.About -> AboutScreen(modifier = Modifier.padding(padding), onBack = { onNavigate(MainPage.Mine) })
             MainPage.FeatureIntro -> FeatureIntroScreen(modifier = Modifier.padding(padding), onBack = { onNavigate(MainPage.Settings) })
@@ -622,6 +752,14 @@ private fun SuJianScreen(
                 albums = uiState.albums,
                 onBack = { onNavigate(MainPage.Security) },
                 onUpdateAlbum = onUpdateAlbum
+            )
+            MainPage.Reminders -> RemindersScreen(
+                modifier = Modifier.padding(padding),
+                settings = uiState.reminderSettings,
+                onBack = { onNavigate(MainPage.Settings) },
+                onAnniversaryEnabledChange = onAnniversaryReminderEnabledChange,
+                onFestivalEnabledChange = onFestivalReminderEnabledChange,
+                onBirthdayEnabledChange = onBirthdayReminderEnabledChange
             )
         }
     }
@@ -756,9 +894,167 @@ private fun FavoriteCarousel(entries: List<SentenceEntry>) {
     }
 }
 
+@Composable
+private fun ManagementActionSection(
+    tagCount: Int,
+    sourceCount: Int,
+    onTagManagementClick: () -> Unit,
+    onSourceManagementClick: () -> Unit
+) {
+    SectionCard(title = "管理") {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            ManagementActionButton(
+                title = "标签管理",
+                subtitle = "$tagCount 个标签",
+                icon = { Icon(Icons.Default.Label, contentDescription = null) },
+                modifier = Modifier.weight(1f),
+                onClick = onTagManagementClick
+            )
+            ManagementActionButton(
+                title = "来源管理",
+                subtitle = "$sourceCount 个来源",
+                icon = { Icon(Icons.Default.LibraryBooks, contentDescription = null) },
+                modifier = Modifier.weight(1f),
+                onClick = onSourceManagementClick
+            )
+        }
+    }
+}
+
+@Composable
+private fun ManagementActionButton(
+    title: String,
+    subtitle: String,
+    icon: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Card(
+        modifier = modifier.clickable(onClick = onClick),
+        shape = RoundedCornerShape(8.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.background),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.surfaceVariant)
+    ) {
+        Row(
+            modifier = Modifier.padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            icon()
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text(subtitle, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Icon(Icons.Default.ChevronRight, contentDescription = null, modifier = Modifier.size(18.dp))
+        }
+    }
+}
+
+@Composable
+private fun SentenceStatisticsPanel(entries: List<SentenceEntry>) {
+    val total = entries.size
+    val tagged = entries.count { splitTags(it.tags).isNotEmpty() }
+    val untagged = total - tagged
+    val tagItems = remember(entries) {
+        val counts = entries
+            .flatMap { parseTags(it.tags, it.tagCategories) }
+            .groupingBy { it.name }
+            .eachCount()
+            .toList()
+            .sortedByDescending { it.second }
+        val withUntagged = counts + if (untagged > 0) listOf("未打标签" to untagged) else emptyList()
+        withUntagged.take(6).let { list ->
+            list + List((6 - list.size).coerceAtLeast(0)) { "暂无标签" to 0 }
+        }
+    }
+    val sourceItems = remember(entries) {
+        entries
+            .groupingBy { entry -> entry.sourceCategory.ifBlank { if (entry.source.isBlank()) "未标来源" else "未分类" } }
+            .eachCount()
+            .toList()
+            .sortedByDescending { it.second }
+            .ifEmpty { listOf("暂无来源" to 0) }
+            .take(6)
+            .mapIndexed { index, item -> ChartSlice(item.first, item.second, brightChartColors[index % brightChartColors.size]) }
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(8.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.surfaceVariant)
+    ) {
+        Row(
+            modifier = Modifier.padding(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(Icons.Default.Category, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Text("标签统计", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                }
+                Text(
+                    "共 $total 条｜已标 $tagged｜未标 $untagged",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                tagItems.chunked(2).forEachIndexed { rowIndex, row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        row.forEachIndexed { columnIndex, item ->
+                            FlatTagStatCard(
+                                title = item.first,
+                                value = item.second,
+                                color = statColors[(rowIndex * 2 + columnIndex) % statColors.size],
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .width(1.dp)
+                    .height(250.dp)
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(Icons.Default.LibraryBooks, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Text("来源统计", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                }
+                InteractiveDonutChart(items = sourceItems, modifier = Modifier.fillMaxWidth().height(150.dp))
+                SourceLegend(items = sourceItems)
+            }
+        }
+    }
+}
+
+@Composable
+private fun FlatTagStatCard(
+    title: String,
+    value: Int,
+    color: Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier.height(46.dp),
+        shape = RoundedCornerShape(8.dp),
+        color = color.copy(alpha = 0.08f),
+        border = BorderStroke(1.dp, color.copy(alpha = 0.55f))
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
+            verticalArrangement = Arrangement.Center
+        ) {
+            Text(title, style = MaterialTheme.typography.labelMedium, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(value.toString(), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun TagStatisticsSection(entries: List<SentenceEntry>) {
+private fun TagStatisticsSection(entries: List<SentenceEntry>, modifier: Modifier = Modifier) {
     val total = entries.size
     val tagged = entries.count { splitTags(it.tags).isNotEmpty() }
     val untagged = total - tagged
@@ -769,14 +1065,18 @@ private fun TagStatisticsSection(entries: List<SentenceEntry>) {
         .toList()
         .sortedByDescending { it.second }
 
-    SectionCard(title = "句子标签统计", leadingIcon = { Icon(Icons.Default.Category, contentDescription = null) }) {
+    SectionCard(title = "句子标签统计", modifier = modifier, leadingIcon = { Icon(Icons.Default.Category, contentDescription = null) }) {
         Text(
             text = "共统计 $total 个句子｜已打标签 $tagged 个｜未打标签 $untagged 个",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        SummaryBanner(total = total, primaryLabel = "已打标签", primary = tagged, secondaryLabel = "未打标签", secondary = untagged)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+            text = "已标 $tagged｜未标 $untagged",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             val cards = (categoryCounts + if (untagged > 0) listOf("未打标签" to untagged) else emptyList()).ifEmpty {
                 listOf("暂无标签" to 0)
             }
@@ -785,7 +1085,8 @@ private fun TagStatisticsSection(entries: List<SentenceEntry>) {
                     title = item.first,
                     value = item.second,
                     percent = if (total == 0) 0 else (item.second * 100f / total).roundToInt(),
-                    color = statColors[index % statColors.size]
+                    color = statColors[index % statColors.size],
+                    compact = true
                 )
             }
         }
@@ -794,7 +1095,7 @@ private fun TagStatisticsSection(entries: List<SentenceEntry>) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SourceStatisticsSection(entries: List<SentenceEntry>) {
+private fun SourceStatisticsSection(entries: List<SentenceEntry>, modifier: Modifier = Modifier) {
     val total = entries.size
     val totalWords = entries.sumOf { it.body.length }
     val sourceCounts = entries
@@ -804,7 +1105,7 @@ private fun SourceStatisticsSection(entries: List<SentenceEntry>) {
         .sortedByDescending { it.second }
     val chartItems = sourceCounts.ifEmpty { listOf("暂无来源" to 0) }.take(5)
 
-    SectionCard(title = "句子来源统计", leadingIcon = { Icon(Icons.Default.LibraryBooks, contentDescription = null) }) {
+    SectionCard(title = "句子来源统计", modifier = modifier, leadingIcon = { Icon(Icons.Default.LibraryBooks, contentDescription = null) }) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -816,11 +1117,8 @@ private fun SourceStatisticsSection(entries: List<SentenceEntry>) {
                 },
                 modifier = Modifier.size(132.dp)
             )
-            CurrentMonthHeatmap(
-                entries = entries,
-                modifier = Modifier.weight(1f)
-            )
         }
+        if (false) {
         Text(
             text = "当前月份新建句子分布｜共检测到 $total 条记录",
             style = MaterialTheme.typography.bodyMedium,
@@ -845,12 +1143,35 @@ private fun SourceStatisticsSection(entries: List<SentenceEntry>) {
     }
 }
 
+}
+
+@Composable
+private fun CurrentMonthHeatmapSection(entries: List<SentenceEntry>) {
+    val context = LocalContext.current
+    SectionCard(title = "本月热力图", leadingIcon = { Icon(Icons.Default.CalendarToday, contentDescription = null) }) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable {
+                    val count = currentMonthHeatmap(entries).dayCounts.values.sum()
+                    Toast.makeText(context, "本月共新增 $count 条句子", Toast.LENGTH_SHORT).show()
+                }
+                .padding(vertical = 4.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            CurrentMonthHeatmap(entries = entries)
+        }
+    }
+}
+
 @Composable
 private fun SentenceManagementScreen(
     uiState: SuJianUiState,
     modifier: Modifier = Modifier,
     onAlbumClick: (AlbumEntry) -> Unit,
-    onCreateAlbum: (String) -> Unit
+    onCreateAlbum: (String) -> Unit,
+    onTagManagementClick: () -> Unit,
+    onSourceManagementClick: () -> Unit
 ) {
     var showCreateDialog by remember { mutableStateOf(false) }
 
@@ -884,8 +1205,18 @@ private fun SentenceManagementScreen(
                 )
             }
         }
-        item { TagStatisticsSection(entries = uiState.allEntries) }
-        item { SourceStatisticsSection(entries = uiState.allEntries) }
+        item {
+            ManagementActionSection(
+                tagCount = uiState.tagOptions.size,
+                sourceCount = uiState.sourceOptions.size,
+                onTagManagementClick = onTagManagementClick,
+                onSourceManagementClick = onSourceManagementClick
+            )
+        }
+        item {
+            SentenceStatisticsPanel(entries = uiState.allEntries)
+        }
+        item { CurrentMonthHeatmapSection(entries = uiState.allEntries) }
         item {
             AlbumsSection(
                 summaries = uiState.albumSummaries,
@@ -894,6 +1225,364 @@ private fun SentenceManagementScreen(
             )
         }
     }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TagManagementScreen(
+    title: String = "标签管理",
+    entries: List<SentenceEntry>,
+    tagOptions: List<TagItem>,
+    modifier: Modifier = Modifier,
+    onBack: () -> Unit,
+    onRename: (TagItem, TagItem) -> Unit,
+    onDelete: (TagItem) -> Unit,
+    onMerge: (TagItem, TagItem) -> Unit,
+    onEditSentence: (SentenceEntry) -> Unit,
+    onToggleFavorite: (SentenceEntry) -> Unit,
+    onDeleteSentence: (SentenceEntry) -> Unit,
+    onOpenSentenceDetail: (SentenceEntry) -> Unit
+) {
+    var selectedTag by remember { mutableStateOf<TagItem?>(null) }
+    var editingTag by remember { mutableStateOf<TagItem?>(null) }
+    var deletingTag by remember { mutableStateOf<TagItem?>(null) }
+    var mergingTag by remember { mutableStateOf<TagItem?>(null) }
+    val counts = remember(entries) {
+        entries.flatMap { parseTags(it.tags, it.tagCategories) }
+            .groupingBy { tagKey(it) }
+            .eachCount()
+    }
+    val items = remember(tagOptions, counts) {
+        tagOptions.distinctBy { tagKey(it) }.sortedWith(compareBy<TagItem> { it.category }.thenBy { it.name })
+    }
+
+    selectedTag?.let { tag ->
+        SentenceListScreen(
+            title = "${tag.name} · ${counts[tagKey(tag)] ?: 0} 条",
+            entries = entries.filter { entry -> parseTags(entry.tags, entry.tagCategories).any { it == tag } },
+            modifier = modifier,
+            onBack = { selectedTag = null },
+            onEdit = onEditSentence,
+            onToggleFavorite = onToggleFavorite,
+            onDelete = onDeleteSentence,
+            onOpenDetail = onOpenSentenceDetail
+        )
+        return
+    }
+
+    editingTag?.let { tag ->
+        TagEditDialog(
+            title = "编辑标签",
+            initial = tag,
+            onDismiss = { editingTag = null },
+            onConfirm = { updated ->
+                onRename(tag, updated)
+                editingTag = null
+            }
+        )
+    }
+    deletingTag?.let { tag ->
+        ConfirmDeleteDialog(
+            title = "删除标签",
+            text = "会从 ${counts[tagKey(tag)] ?: 0} 条句子中移除“${tag.name}”。",
+            onDismiss = { deletingTag = null },
+            onConfirm = {
+                onDelete(tag)
+                deletingTag = null
+            }
+        )
+    }
+    mergingTag?.let { from ->
+        MergeTargetDialog(
+            title = "合并标签",
+            options = items.filter { it != from },
+            label = { "${it.category} · ${it.name}" },
+            onDismiss = { mergingTag = null },
+            onSelected = { target ->
+                onMerge(from, target)
+                mergingTag = null
+            }
+        )
+    }
+
+    ManagementListScaffold(
+        title = title,
+        modifier = modifier,
+        onBack = onBack
+    ) {
+        items(items, key = { tagKey(it) }) { tag ->
+            ManagementListRow(
+                title = tag.name,
+                subtitle = "${tag.category} · ${counts[tagKey(tag)] ?: 0} 条句子",
+                onView = { selectedTag = tag },
+                onEdit = { editingTag = tag },
+                onMerge = { mergingTag = tag },
+                onDelete = { deletingTag = tag }
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SourceManagementScreen(
+    title: String = "来源管理",
+    entries: List<SentenceEntry>,
+    sourceOptions: List<SourceItem>,
+    modifier: Modifier = Modifier,
+    onBack: () -> Unit,
+    onRename: (SourceItem, SourceItem) -> Unit,
+    onDelete: (SourceItem) -> Unit,
+    onMerge: (SourceItem, SourceItem) -> Unit,
+    onEditSentence: (SentenceEntry) -> Unit,
+    onToggleFavorite: (SentenceEntry) -> Unit,
+    onDeleteSentence: (SentenceEntry) -> Unit,
+    onOpenSentenceDetail: (SentenceEntry) -> Unit
+) {
+    var selectedSource by remember { mutableStateOf<SourceItem?>(null) }
+    var editingSource by remember { mutableStateOf<SourceItem?>(null) }
+    var deletingSource by remember { mutableStateOf<SourceItem?>(null) }
+    var mergingSource by remember { mutableStateOf<SourceItem?>(null) }
+    val counts = remember(entries) {
+        entries.filter { it.source.isNotBlank() }
+            .groupingBy { sourceKey(it.source, it.sourceCategory) }
+            .eachCount()
+    }
+    val items = remember(sourceOptions, counts) {
+        sourceOptions.distinctBy { sourceKey(it.name, it.category) }.sortedWith(compareBy<SourceItem> { it.category }.thenBy { it.name })
+    }
+
+    selectedSource?.let { source ->
+        SentenceListScreen(
+            title = "${source.name} · ${counts[sourceKey(source.name, source.category)] ?: 0} 条",
+            entries = entries.filter { it.source == source.name && it.sourceCategory == source.category },
+            modifier = modifier,
+            onBack = { selectedSource = null },
+            onEdit = onEditSentence,
+            onToggleFavorite = onToggleFavorite,
+            onDelete = onDeleteSentence,
+            onOpenDetail = onOpenSentenceDetail
+        )
+        return
+    }
+
+    editingSource?.let { source ->
+        SourceEditDialog(
+            title = "编辑来源",
+            initial = source,
+            onDismiss = { editingSource = null },
+            onConfirm = { updated ->
+                onRename(source, updated)
+                editingSource = null
+            }
+        )
+    }
+    deletingSource?.let { source ->
+        ConfirmDeleteDialog(
+            title = "删除来源",
+            text = "会清空 ${counts[sourceKey(source.name, source.category)] ?: 0} 条句子的来源。",
+            onDismiss = { deletingSource = null },
+            onConfirm = {
+                onDelete(source)
+                deletingSource = null
+            }
+        )
+    }
+    mergingSource?.let { from ->
+        MergeTargetDialog(
+            title = "合并来源",
+            options = items.filter { it != from },
+            label = { "${it.category} · ${it.name}" },
+            onDismiss = { mergingSource = null },
+            onSelected = { target ->
+                onMerge(from, target)
+                mergingSource = null
+            }
+        )
+    }
+
+    ManagementListScaffold(
+        title = title,
+        modifier = modifier,
+        onBack = onBack
+    ) {
+        items(items, key = { sourceKey(it.name, it.category) }) { source ->
+            ManagementListRow(
+                title = source.name,
+                subtitle = "${source.category} · ${counts[sourceKey(source.name, source.category)] ?: 0} 条句子",
+                onView = { selectedSource = source },
+                onEdit = { editingSource = source },
+                onMerge = { mergingSource = source },
+                onDelete = { deletingSource = source }
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ManagementListScaffold(
+    title: String,
+    modifier: Modifier,
+    onBack: () -> Unit,
+    content: LazyListScope.() -> Unit
+) {
+    Scaffold(
+        modifier = modifier,
+        topBar = {
+            TopAppBar(
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.Default.ArrowBack, contentDescription = "返回")
+                    }
+                },
+                title = { Text(title) },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
+            )
+        },
+        containerColor = MaterialTheme.colorScheme.background
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(horizontal = 16.dp),
+            contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            content = content
+        )
+    }
+}
+
+@Composable
+private fun ManagementListRow(
+    title: String,
+    subtitle: String,
+    onView: () -> Unit,
+    onEdit: () -> Unit,
+    onMerge: () -> Unit,
+    onDelete: () -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(8.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.surfaceVariant)
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Icon(Icons.Default.Label, contentDescription = null)
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = onView, modifier = Modifier.weight(1f), shape = RoundedCornerShape(8.dp)) { Text("查看") }
+                OutlinedButton(onClick = onEdit, modifier = Modifier.weight(1f), shape = RoundedCornerShape(8.dp)) { Text("编辑") }
+                OutlinedButton(onClick = onMerge, modifier = Modifier.weight(1f), shape = RoundedCornerShape(8.dp)) { Text("合并") }
+                TextButton(onClick = onDelete, modifier = Modifier.weight(1f)) { Text("删除") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TagEditDialog(
+    title: String,
+    initial: TagItem,
+    onDismiss: () -> Unit,
+    onConfirm: (TagItem) -> Unit
+) {
+    var name by remember(initial) { mutableStateOf(initial.name) }
+    var category by remember(initial) { mutableStateOf(initial.category) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("标签名") })
+                OutlinedTextField(value = category, onValueChange = { category = it }, label = { Text("类别") })
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onConfirm(TagItem(name.trim(), category.trim().ifBlank { initial.category })) }, enabled = name.isNotBlank(), shape = RoundedCornerShape(8.dp)) {
+                Text("保存")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+    )
+}
+
+@Composable
+private fun SourceEditDialog(
+    title: String,
+    initial: SourceItem,
+    onDismiss: () -> Unit,
+    onConfirm: (SourceItem) -> Unit
+) {
+    var name by remember(initial) { mutableStateOf(initial.name) }
+    var category by remember(initial) { mutableStateOf(initial.category) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("来源名") })
+                OutlinedTextField(value = category, onValueChange = { category = it }, label = { Text("类别") })
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onConfirm(SourceItem(name.trim(), category.trim().ifBlank { initial.category })) }, enabled = name.isNotBlank(), shape = RoundedCornerShape(8.dp)) {
+                Text("保存")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+    )
+}
+
+@Composable
+private fun ConfirmDeleteDialog(
+    title: String,
+    text: String,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = { Text(text) },
+        confirmButton = { Button(onClick = onConfirm, shape = RoundedCornerShape(8.dp)) { Text("删除") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+    )
+}
+
+@Composable
+private fun <T> MergeTargetDialog(
+    title: String,
+    options: List<T>,
+    label: (T) -> String,
+    onDismiss: () -> Unit,
+    onSelected: (T) -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                options.ifEmpty { emptyList() }.forEach { item ->
+                    OutlinedButton(onClick = { onSelected(item) }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(8.dp)) {
+                        Text(label(item))
+                    }
+                }
+                if (options.isEmpty()) {
+                    Text("暂无可合并目标", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+    )
 }
 
 @Composable
@@ -1598,6 +2287,18 @@ private enum class YearReportLayout(val label: String, val columns: Int) {
     TwelveByThirtyOne("12×31", 1)
 }
 
+private fun yearReportLayoutLabel(layout: YearReportLayout): String = when (layout) {
+    YearReportLayout.ThreeByFour -> "3×4"
+    YearReportLayout.FourByThree -> "4×3"
+    YearReportLayout.TwelveByThirtyOne -> "12×31"
+}
+
+private fun yearReportLayoutColumns(layout: YearReportLayout): Int = when (layout) {
+    YearReportLayout.ThreeByFour -> 3
+    YearReportLayout.FourByThree -> 4
+    YearReportLayout.TwelveByThirtyOne -> 1
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun YearReportScreen(
@@ -1768,11 +2469,15 @@ private fun YearReportScreen(
                         .padding(horizontal = 28.dp, vertical = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    YearReportLayout.values().forEach { option ->
+                    listOf(
+                        YearReportLayout.ThreeByFour,
+                        YearReportLayout.FourByThree,
+                        YearReportLayout.TwelveByThirtyOne
+                    ).forEach { option ->
                         FilterChip(
                             selected = layout == option,
                             onClick = { layout = option },
-                            label = { Text(option.label) },
+                            label = { Text(yearReportLayoutLabel(option)) },
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -1793,7 +2498,8 @@ private fun YearReportScreen(
             val months = (0..11).toList()
             when (layout) {
                 YearReportLayout.ThreeByFour, YearReportLayout.FourByThree -> {
-                    items(months.chunked(layout.columns)) { rowMonths ->
+                    val columnCount = yearReportLayoutColumns(layout)
+                    items(months.chunked(columnCount)) { rowMonths ->
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
                             rowMonths.forEach { month ->
                                 YearReportMonthHeatmap(
@@ -1801,7 +2507,7 @@ private fun YearReportScreen(
                                     modifier = Modifier.weight(1f)
                                 )
                             }
-                            repeat(layout.columns - rowMonths.size) {
+                            repeat(columnCount - rowMonths.size) {
                                 Spacer(modifier = Modifier.weight(1f))
                             }
                         }
@@ -1908,7 +2614,8 @@ private fun SettingsScreen(
     onImportBackupClick: () -> Unit,
     onDataMigrationClick: () -> Unit,
     onOfflinePrivacyClick: () -> Unit,
-    onSecurityClick: () -> Unit
+    onSecurityClick: () -> Unit,
+    onRemindersClick: () -> Unit
 ) {
     Scaffold(
         modifier = modifier,
@@ -1953,10 +2660,84 @@ private fun SettingsScreen(
             item {
                 SectionCard(title = "\u5176\u4ed6\u8bbe\u7f6e") {
                     MenuRow(Icons.Default.Settings, "\u5b89\u5168", "\u7ba1\u7406\u79c1\u5bc6\u4e13\u8f91\u5bc6\u7801", onClick = onSecurityClick)
+                    MenuRow(Icons.Default.CalendarToday, "提醒", "纪念日、节日和生日祝福弹窗", onClick = onRemindersClick)
                     MenuRow(Icons.Default.BookmarkBorder, "\u5f00\u53d1\u8005\u5bc4\u8bed", "\u5173\u4e8e\u7d20\u7b3a\u4ece idea \u5230\u843d\u5730\u7684\u8bb0\u5f55", onClick = onDeveloperNoteClick)
                 }
             }
         }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun RemindersScreen(
+    modifier: Modifier = Modifier,
+    settings: ReminderSettings,
+    onBack: () -> Unit,
+    onAnniversaryEnabledChange: (Boolean) -> Unit,
+    onFestivalEnabledChange: (Boolean) -> Unit,
+    onBirthdayEnabledChange: (Boolean) -> Unit
+) {
+    SimpleTopScreen(title = "提醒", modifier = modifier, onBack = onBack) {
+        SectionCard(title = "弹窗提醒") {
+            ReminderToggleRow(
+                title = "纪念日提醒",
+                subtitle = "使用素笺满一年等节点，以及句子周年回顾",
+                checked = settings.anniversaryEnabled,
+                onCheckedChange = onAnniversaryEnabledChange
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+            ReminderToggleRow(
+                title = "节日提醒",
+                subtitle = "公历节日和 2026-2035 年内置农历节日",
+                checked = settings.festivalEnabled,
+                onCheckedChange = onFestivalEnabledChange
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+            ReminderToggleRow(
+                title = "生日祝福",
+                subtitle = "账号生日当天最多弹出一次祝福图",
+                checked = settings.birthdayEnabled,
+                onCheckedChange = onBirthdayEnabledChange
+            )
+        }
+        SectionCard(title = "提醒频率") {
+            Text(
+                "所有弹窗只在打开应用进入首页后触发；多个提醒同时满足时按生日祝福、纪念日提醒、节日提醒、句子周年回顾的顺序展示。同一类型关闭后当天不再重复出现。",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodyMedium
+            )
+        }
+        SectionCard(title = "最近一次提醒") {
+            Text(
+                settings.lastReminderRecord.ifBlank { "暂无提醒记录" },
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodyMedium
+            )
+        }
+    }
+}
+
+@Composable
+private fun ReminderToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
 
@@ -3261,11 +4042,12 @@ private fun PlaceholderScreen(
 @Composable
 private fun SectionCard(
     title: String,
+    modifier: Modifier = Modifier,
     leadingIcon: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(8.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.surfaceVariant)
@@ -3312,29 +4094,116 @@ private fun StatisticMiniCard(
     title: String,
     value: Int,
     percent: Int,
-    color: Color
+    color: Color,
+    compact: Boolean = false
 ) {
     Card(
-        modifier = Modifier.width(136.dp),
+        modifier = Modifier.width(if (compact) 76.dp else 136.dp),
         shape = RoundedCornerShape(8.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.background),
         border = BorderStroke(1.dp, color.copy(alpha = 0.7f))
     ) {
         Column(
-            modifier = Modifier.padding(12.dp),
+            modifier = Modifier.padding(if (compact) 8.dp else 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 8.dp)
         ) {
             Text(title, style = MaterialTheme.typography.titleSmall, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(value.toString(), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+            Text(value.toString(), style = if (compact) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
             Surface(shape = RoundedCornerShape(8.dp), color = color.copy(alpha = 0.16f)) {
-                Text("$percent%", modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp), color = color)
+                Text("$percent%", modifier = Modifier.padding(horizontal = if (compact) 6.dp else 10.dp, vertical = 3.dp), color = color, style = MaterialTheme.typography.labelMedium)
             }
         }
     }
 }
 
 private data class ChartSlice(val label: String, val value: Int, val color: Color)
+
+@Composable
+private fun InteractiveDonutChart(items: List<ChartSlice>, modifier: Modifier = Modifier) {
+    var selectedIndex by remember(items) { mutableStateOf<Int?>(null) }
+    val total = items.sumOf { it.value }.coerceAtLeast(1)
+    val selected = selectedIndex?.let { items.getOrNull(it) }
+    val percent = selected?.let { (it.value * 100f / total).roundToInt() }
+
+    Box(modifier = modifier, contentAlignment = Alignment.Center) {
+        Canvas(
+            modifier = Modifier
+                .size(142.dp)
+                .pointerInput(items) {
+                    detectTapGestures { offset ->
+                        val center = Offset(size.width / 2f, size.height / 2f)
+                        val dx = offset.x - center.x
+                        val dy = offset.y - center.y
+                        val distance = kotlin.math.sqrt(dx * dx + dy * dy)
+                        val outer = min(size.width, size.height) / 2f
+                        val inner = outer - 26.dp.toPx()
+                        if (distance !in inner..outer) {
+                            selectedIndex = null
+                            return@detectTapGestures
+                        }
+                        val touchAngle = ((atan2(dy, dx) * 180f / PI.toFloat()) + 450f) % 360f
+                        var start = 0f
+                        selectedIndex = items.indexOfFirst { item ->
+                            val sweep = item.value * 360f / total
+                            val matched = touchAngle >= start && touchAngle < start + sweep
+                            start += sweep
+                            matched
+                        }.takeIf { it >= 0 }
+                    }
+                }
+        ) {
+            var startAngle = -90f
+            val strokeWidth = 24.dp.toPx()
+            items.forEachIndexed { index, item ->
+                val sweep = if (item.value == 0) 0f else item.value * 360f / total
+                val midAngle = (startAngle + sweep / 2f) * PI.toFloat() / 180f
+                val pull = if (selectedIndex == index) 9.dp.toPx() else 0f
+                val offset = Offset(cos(midAngle) * pull, sin(midAngle) * pull)
+                drawArc(
+                    color = item.color,
+                    startAngle = startAngle,
+                    sweepAngle = sweep,
+                    useCenter = false,
+                    topLeft = offset,
+                    size = Size(size.width, size.height),
+                    style = Stroke(width = strokeWidth, cap = StrokeCap.Butt)
+                )
+                startAngle += sweep
+            }
+        }
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(selected?.label ?: "来源", style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (percent != null) {
+                Text("$percent%", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SourceLegend(items: List<ChartSlice>) {
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        items.filter { it.value > 0 }.forEach { item ->
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(item.color)
+                )
+                Text(
+                    item.label,
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(item.value.toString(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
 
 @Composable
 private fun DonutChart(items: List<ChartSlice>, modifier: Modifier = Modifier) {
@@ -3373,7 +4242,7 @@ private fun CurrentMonthHeatmap(entries: List<SentenceEntry>, modifier: Modifier
             listOf("日", "一", "二", "三", "四", "五", "六").forEach { label ->
                 Text(
                     text = label,
-                    modifier = Modifier.width(12.dp),
+                    modifier = Modifier.width(24.dp),
                     textAlign = TextAlign.Center,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -3385,13 +4254,13 @@ private fun CurrentMonthHeatmap(entries: List<SentenceEntry>, modifier: Modifier
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     week.forEach { day ->
                         if (day == null) {
-                            Box(modifier = Modifier.size(12.dp))
+                            Box(modifier = Modifier.size(24.dp))
                         } else {
                             val count = monthHeatmap.dayCounts[day] ?: 0
                             val alpha = if (count == 0) 0.18f else 0.32f + (count.toFloat() / maxCount * 0.58f)
                             Box(
                                 modifier = Modifier
-                                    .size(12.dp)
+                                    .size(24.dp)
                                     .clip(RoundedCornerShape(4.dp))
                                     .background(
                                         if (count == 0) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
@@ -3778,6 +4647,15 @@ private val statColors = listOf(
     Color(0xFF8A4FBA),
     Color(0xFFE09A00),
     Color(0xFF757575)
+)
+
+private val brightChartColors = listOf(
+    Color(0xFF18C37E),
+    Color(0xFF4F8CFF),
+    Color(0xFFFFB020),
+    Color(0xFFFF6B6B),
+    Color(0xFF9B6BFF),
+    Color(0xFF24C6DC)
 )
 
 @Composable

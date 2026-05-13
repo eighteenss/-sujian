@@ -1,6 +1,7 @@
 package com.sujian.app.data
 
 import android.content.Context
+import android.net.Uri
 import android.os.Environment
 import java.io.File
 import java.io.FileInputStream
@@ -27,6 +28,7 @@ class SentenceRepository(
     val albumRefs = albumDao.observeAlbumRefs()
     private val prefs = context.getSharedPreferences("sujian_backup", Context.MODE_PRIVATE)
     private val profilePrefs = context.getSharedPreferences("sujian_profile", Context.MODE_PRIVATE)
+    private val reminderPrefs = context.getSharedPreferences("sujian_reminders", Context.MODE_PRIVATE)
 
     val defaultBackupPath: String
         get() = File(
@@ -88,6 +90,46 @@ class SentenceRepository(
             .putString("tagline", profile.tagline.normalizeTagline())
             .putString("gender", profile.gender.ifBlank { DefaultGender })
             .putLong("birthday_millis", profile.birthdayMillis.takeIf { it > 0L } ?: todayStartMillis())
+            .apply()
+    }
+
+    fun getFirstUseAt(): Long {
+        val stored = reminderPrefs.getLong("first_use_at", 0L)
+        if (stored > 0L) return stored
+        val now = todayStartMillis()
+        reminderPrefs.edit().putLong("first_use_at", now).apply()
+        return now
+    }
+
+    fun getReminderSettings(): ReminderSettings {
+        return ReminderSettings(
+            anniversaryEnabled = reminderPrefs.getBoolean("anniversary_enabled", true),
+            festivalEnabled = reminderPrefs.getBoolean("festival_enabled", true),
+            birthdayEnabled = reminderPrefs.getBoolean("birthday_enabled", true),
+            lastReminderRecord = reminderPrefs.getString("last_reminder_record", null).orEmpty()
+        )
+    }
+
+    fun setAnniversaryReminderEnabled(enabled: Boolean) {
+        reminderPrefs.edit().putBoolean("anniversary_enabled", enabled).apply()
+    }
+
+    fun setFestivalReminderEnabled(enabled: Boolean) {
+        reminderPrefs.edit().putBoolean("festival_enabled", enabled).apply()
+    }
+
+    fun setBirthdayReminderEnabled(enabled: Boolean) {
+        reminderPrefs.edit().putBoolean("birthday_enabled", enabled).apply()
+    }
+
+    fun wasReminderDismissed(dismissKey: String): Boolean {
+        return reminderPrefs.getBoolean("dismissed_$dismissKey", false)
+    }
+
+    fun markReminderDismissed(dismissKey: String, record: String) {
+        reminderPrefs.edit()
+            .putBoolean("dismissed_$dismissKey", true)
+            .putString("last_reminder_record", record)
             .apply()
     }
 
@@ -168,7 +210,8 @@ class SentenceRepository(
             val file = File(path.trim())
             require(file.exists()) { "找不到导入文件：${file.absolutePath}" }
 
-            val json = if (file.extension.equals("zip", ignoreCase = true)) {
+            val isZip = file.extension.equals("zip", ignoreCase = true)
+            val json = if (isZip) {
                 readSentencesJsonFromZip(file)
             } else {
                 file.readText(Charsets.UTF_8)
@@ -181,6 +224,11 @@ class SentenceRepository(
                 if (body.isBlank()) continue
                 val stableId = item.optString("stableId").trim().ifBlank { java.util.UUID.randomUUID().toString() }
                 if (dao.countByStableId(stableId) > 0) continue
+                val restoredImageUri = if (isZip) {
+                    restoreImageFromBackup(context, file, item.optString("imageBackupPath"), stableId)
+                } else {
+                    null
+                }
                 dao.insert(
                     SentenceEntry(
                         body = body,
@@ -195,7 +243,7 @@ class SentenceRepository(
                         isAutoDraft = item.optBoolean("isAutoDraft", false),
                         isDeleted = item.optBoolean("isDeleted", false),
                         deletedAt = item.optLong("deletedAt", 0L),
-                        imageUri = item.optString("imageUri").trim(),
+                        imageUri = restoredImageUri ?: item.optString("imageUri").trim(),
                         textAlign = item.optString("textAlign", "start"),
                         textIndent = item.optInt("textIndent", 0),
                         textColor = item.optString("textColor", "#24211E"),
@@ -304,10 +352,17 @@ class SentenceRepository(
             val months = entries.map { monthFormatter.format(Date(it.createdAt)) }.sorted()
             val monthRange = if (months.first() == months.last()) months.first() else "${months.first()}_to_${months.last()}"
             val file = File(directory, "sujian_backup_${monthRange}_$timestamp.zip")
+            val imageBackups = entries.mapNotNull { entry -> backupImageFor(entry) }
+            val imagePathByStableId = imageBackups.associate { it.stableId to it.zipPath }
             ZipOutputStream(FileOutputStream(file)).use { zip ->
                 zip.putNextEntry(ZipEntry("sentences.json"))
-                zip.write(entries.toBackupJson().toByteArray(Charsets.UTF_8))
+                zip.write(entries.toBackupJson(imagePathByStableId).toByteArray(Charsets.UTF_8))
                 zip.closeEntry()
+                imageBackups.forEach { image ->
+                    zip.putNextEntry(ZipEntry(image.zipPath))
+                    FileInputStream(image.file).use { input -> input.copyTo(zip) }
+                    zip.closeEntry()
+                }
             }
             validateBackupFile(file, entries.size)
             file
@@ -337,6 +392,13 @@ data class UserProfile(
     }
 }
 
+data class ReminderSettings(
+    val anniversaryEnabled: Boolean = true,
+    val festivalEnabled: Boolean = true,
+    val birthdayEnabled: Boolean = true,
+    val lastReminderRecord: String = ""
+)
+
 const val DefaultUsername = "采风人_001"
 const val DefaultTagline = "唯爱此清洁，开言点素笺。"
 const val DefaultGender = "保密"
@@ -362,9 +424,43 @@ private fun String.normalizeTagline(): String {
     return if (value.isBlank() || value == "留下一部分自己，剩下的继续向前") DefaultTagline else value
 }
 
-private fun List<SentenceEntry>.toBackupJson(): String {
+private data class BackupImage(
+    val stableId: String,
+    val file: File,
+    val zipPath: String
+)
+
+private fun backupImageFor(entry: SentenceEntry): BackupImage? {
+    val file = entry.imageUri.toLocalFileOrNull() ?: return null
+    if (!file.exists() || !file.isFile) return null
+    val stableId = entry.stableId.sanitizeBackupName().ifBlank { entry.id.toString() }
+    val extension = file.extension.sanitizeBackupName().ifBlank { "jpg" }
+    return BackupImage(
+        stableId = entry.stableId,
+        file = file,
+        zipPath = "images/${stableId}.${extension}"
+    )
+}
+
+private fun String.toLocalFileOrNull(): File? {
+    if (isBlank()) return null
+    return runCatching {
+        val uri = Uri.parse(this)
+        when (uri.scheme) {
+            "file" -> uri.path?.let(::File)
+            null -> File(this)
+            else -> null
+        }
+    }.getOrNull()
+}
+
+private fun String.sanitizeBackupName(): String {
+    return filter { it.isLetterOrDigit() || it == '-' || it == '_' }.take(80)
+}
+
+private fun List<SentenceEntry>.toBackupJson(imagePathByStableId: Map<String, String> = emptyMap()): String {
     return joinToString(
-        prefix = "{\n  \"version\": 1,\n  \"exportedAt\": ${System.currentTimeMillis()},\n  \"sentences\": [\n",
+        prefix = "{\n  \"version\": 2,\n  \"exportedAt\": ${System.currentTimeMillis()},\n  \"sentences\": [\n",
         postfix = "\n  ]\n}",
         separator = ",\n"
     ) { entry ->
@@ -384,6 +480,7 @@ private fun List<SentenceEntry>.toBackupJson(): String {
       "isDeleted": ${entry.isDeleted},
       "deletedAt": ${entry.deletedAt},
       "imageUri": "${entry.imageUri.jsonEscape()}",
+      "imageBackupPath": "${imagePathByStableId[entry.stableId].orEmpty().jsonEscape()}",
       "textAlign": "${entry.textAlign.jsonEscape()}",
       "textIndent": ${entry.textIndent},
       "textColor": "${entry.textColor.jsonEscape()}",
@@ -409,6 +506,30 @@ private fun readSentencesJsonFromZip(file: File): String {
         }
     }
     error("压缩包中没有 sentences.json")
+}
+
+private fun restoreImageFromBackup(context: Context, file: File, imageBackupPath: String, stableId: String): String? {
+    val safePath = imageBackupPath.trim()
+    if (!safePath.startsWith("images/") || safePath.contains("..")) return null
+    return runCatching {
+        ZipInputStream(FileInputStream(file)).use { zip ->
+            var entry: ZipEntry? = zip.nextEntry
+            while (entry != null) {
+                if (!entry.isDirectory && entry.name == safePath) {
+                    val directory = File(context.filesDir, "sentence_images")
+                    if (!directory.exists()) directory.mkdirs()
+                    val extension = File(safePath).extension.sanitizeBackupName().ifBlank { "jpg" }
+                    val restoredName = "imported_${stableId.sanitizeBackupName().ifBlank { System.currentTimeMillis().toString() }}_${System.currentTimeMillis()}.$extension"
+                    val restoredFile = File(directory, restoredName)
+                    FileOutputStream(restoredFile).use { output -> zip.copyTo(output) }
+                    return@runCatching Uri.fromFile(restoredFile).toString()
+                }
+                zip.closeEntry()
+                entry = zip.nextEntry
+            }
+        }
+        null
+    }.getOrNull()
 }
 
 private fun validateBackupFile(file: File, expectedCount: Int) {

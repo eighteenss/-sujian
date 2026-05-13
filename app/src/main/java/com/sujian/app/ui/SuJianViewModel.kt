@@ -7,7 +7,12 @@ import com.sujian.app.data.AlbumEntry
 import com.sujian.app.data.AlbumSentenceCrossRef
 import com.sujian.app.data.SentenceEntry
 import com.sujian.app.data.SentenceRepository
+import com.sujian.app.data.ReminderSettings
 import com.sujian.app.data.UserProfile
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -64,6 +69,21 @@ data class BackupReminderState(
     }
 }
 
+enum class ReminderPopupType {
+    Birthday,
+    FirstUseAnniversary,
+    Festival,
+    SentenceAnniversary
+}
+
+data class ReminderPopupState(
+    val type: ReminderPopupType,
+    val title: String,
+    val message: String,
+    val imageKey: String,
+    val dismissKey: String
+)
+
 data class EditorState(
     val editing: SentenceEntry? = null,
     val body: String = "",
@@ -99,6 +119,8 @@ data class SuJianUiState(
     val sourceOptions: List<SourceItem> = defaultSourceOptions,
     val backupPath: String = "",
     val backupReminder: BackupReminderState = BackupReminderState(),
+    val reminderSettings: ReminderSettings = ReminderSettings(),
+    val reminderPopup: ReminderPopupState? = null,
     val profile: UserProfile = UserProfile(),
     val backupStatus: BackupStatus? = null,
     val importStatus: ImportStatus? = null,
@@ -130,7 +152,19 @@ private data class StoredEntries(
 private data class RuntimePrefsState(
     val backupPath: String,
     val backupReminder: BackupReminderState,
+    val reminderSettings: ReminderSettings,
+    val reminderPopup: ReminderPopupState?,
     val profile: UserProfile,
+    val backupStatus: BackupStatus?,
+    val importStatus: ImportStatus?
+)
+
+private data class ReminderRuntimeState(
+    val settings: ReminderSettings,
+    val popup: ReminderPopupState?
+)
+
+private data class OperationStatusState(
     val backupStatus: BackupStatus?,
     val importStatus: ImportStatus?
 )
@@ -150,6 +184,8 @@ class SuJianViewModel(private val repository: SentenceRepository) : ViewModel() 
         )
     )
     private val profile = MutableStateFlow(repository.getProfile())
+    private val reminderSettings = MutableStateFlow(repository.getReminderSettings())
+    private val reminderQueue = MutableStateFlow<List<ReminderPopupState>>(emptyList())
     private val backupStatus = MutableStateFlow<BackupStatus?>(null)
     private val importStatus = MutableStateFlow<ImportStatus?>(null)
     private val autoDraftPrompt = MutableStateFlow<AutoDraftPrompt?>(null)
@@ -222,19 +258,35 @@ class SuJianViewModel(private val repository: SentenceRepository) : ViewModel() 
         state.copy(autoDraftPrompt = draftPrompt)
     }
 
+    private val reminderRuntimeState = combine(
+        reminderSettings,
+        reminderQueue
+    ) { reminders, reminderItems ->
+        ReminderRuntimeState(reminders, reminderItems.firstOrNull())
+    }
+
+    private val operationStatusState = combine(
+        backupStatus,
+        importStatus
+    ) { backup, imported ->
+        OperationStatusState(backup, imported)
+    }
+
     private val runtimePrefsState = combine(
         backupPath,
         backupReminder,
+        reminderRuntimeState,
         profile,
-        backupStatus,
-        importStatus
-    ) { path, reminder, profileState, backup, imported ->
+        operationStatusState
+    ) { path, reminder, reminders, profileState, operation ->
         RuntimePrefsState(
             backupPath = path,
             backupReminder = reminder,
+            reminderSettings = reminders.settings,
+            reminderPopup = reminders.popup,
             profile = profileState,
-            backupStatus = backup,
-            importStatus = imported
+            backupStatus = operation.backupStatus,
+            importStatus = operation.importStatus
         )
     }
 
@@ -245,6 +297,8 @@ class SuJianViewModel(private val repository: SentenceRepository) : ViewModel() 
         state.copy(
             backupPath = runtime.backupPath,
             backupReminder = runtime.backupReminder,
+            reminderSettings = runtime.reminderSettings,
+            reminderPopup = runtime.reminderPopup,
             profile = runtime.profile,
             backupStatus = runtime.backupStatus,
             importStatus = runtime.importStatus
@@ -517,6 +571,49 @@ class SuJianViewModel(private val repository: SentenceRepository) : ViewModel() 
         profile.value = repository.getProfile()
     }
 
+    fun setAnniversaryReminderEnabled(enabled: Boolean) {
+        repository.setAnniversaryReminderEnabled(enabled)
+        reminderSettings.value = repository.getReminderSettings()
+        reminderQueue.value = emptyList()
+    }
+
+    fun setFestivalReminderEnabled(enabled: Boolean) {
+        repository.setFestivalReminderEnabled(enabled)
+        reminderSettings.value = repository.getReminderSettings()
+        reminderQueue.value = emptyList()
+    }
+
+    fun setBirthdayReminderEnabled(enabled: Boolean) {
+        repository.setBirthdayReminderEnabled(enabled)
+        reminderSettings.value = repository.getReminderSettings()
+        reminderQueue.value = emptyList()
+    }
+
+    fun refreshReminderPromptForHome() {
+        if (reminderQueue.value.isNotEmpty()) return
+        val state = uiState.value
+        val today = Calendar.getInstance(Locale.CHINA)
+        val dateKey = reminderDateKey(today)
+        val candidates = buildList {
+            buildBirthdayReminder(state.profile, state.reminderSettings, today, dateKey)?.let(::add)
+            buildFirstUseAnniversaryReminder(state.reminderSettings, repository.getFirstUseAt(), today, dateKey)?.let(::add)
+            buildFestivalReminder(state.reminderSettings, today, dateKey)?.let(::add)
+            buildSentenceAnniversaryReminder(state.reminderSettings, state.allEntries, today, dateKey)?.let(::add)
+        }.filterNot { repository.wasReminderDismissed(it.dismissKey) }
+
+        reminderQueue.value = candidates
+    }
+
+    fun dismissCurrentReminder() {
+        val current = reminderQueue.value.firstOrNull() ?: return
+        repository.markReminderDismissed(
+            dismissKey = current.dismissKey,
+            record = "${formatReminderDate(Date())} · ${current.title}"
+        )
+        reminderSettings.value = repository.getReminderSettings()
+        reminderQueue.value = reminderQueue.value.drop(1)
+    }
+
     fun createBackup(entries: List<SentenceEntry>) {
         if (backupStatus.value == BackupStatus.Running) return
         backupStatus.value = BackupStatus.Running
@@ -616,6 +713,10 @@ class SuJianViewModel(private val repository: SentenceRepository) : ViewModel() 
         }
     }
 
+    fun mergeTag(fromTag: TagItem, intoTag: TagItem) {
+        renameTag(fromTag, intoTag)
+    }
+
     fun deleteTag(tag: TagItem) {
         viewModelScope.launch {
             uiState.value.allEntries.forEach { entry ->
@@ -638,8 +739,12 @@ class SuJianViewModel(private val repository: SentenceRepository) : ViewModel() 
                 .filter { it.source == oldSource.name && it.sourceCategory == oldSource.category }
                 .forEach { entry ->
                     repository.updateEntry(entry.copy(source = newSource.name, sourceCategory = newSource.category))
-                }
+            }
         }
+    }
+
+    fun mergeSource(fromSource: SourceItem, intoSource: SourceItem) {
+        renameSource(fromSource, intoSource)
     }
 
     fun deleteSource(source: SourceItem) {
@@ -651,6 +756,276 @@ class SuJianViewModel(private val repository: SentenceRepository) : ViewModel() 
                 }
         }
     }
+}
+
+private fun buildBirthdayReminder(
+    profile: UserProfile,
+    settings: ReminderSettings,
+    today: Calendar,
+    dateKey: String
+): ReminderPopupState? {
+    if (!settings.birthdayEnabled || !profile.isBirthdayToday(today.timeInMillis)) return null
+    return ReminderPopupState(
+        type = ReminderPopupType.Birthday,
+        title = "生日祝福",
+        message = "今天是你的生日，愿你仍有温柔可写。",
+        imageKey = "birthday",
+        dismissKey = "birthday_$dateKey"
+    )
+}
+
+private fun buildFirstUseAnniversaryReminder(
+    settings: ReminderSettings,
+    firstUseAt: Long,
+    today: Calendar,
+    dateKey: String
+): ReminderPopupState? {
+    if (!settings.anniversaryEnabled) return null
+    val firstUse = Calendar.getInstance(Locale.CHINA).apply { timeInMillis = firstUseAt }
+    val years = today.get(Calendar.YEAR) - firstUse.get(Calendar.YEAR)
+    if (years <= 0) return null
+
+    val anniversary = Calendar.getInstance(Locale.CHINA).apply {
+        timeInMillis = firstUseAt
+        set(Calendar.YEAR, today.get(Calendar.YEAR))
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }
+    val todayStart = today.copyAtStartOfDay()
+    val daysAfterAnniversary = ((todayStart.timeInMillis - anniversary.timeInMillis) / TimeUnit.DAYS.toMillis(1))
+    if (daysAfterAnniversary !in 0..7) return null
+
+    return ReminderPopupState(
+        type = ReminderPopupType.FirstUseAnniversary,
+        title = "素笺纪念日",
+        message = "你使用素笺已经满 $years 年了。",
+        imageKey = "new_year",
+        dismissKey = "first_use_${today.get(Calendar.YEAR)}"
+    )
+}
+
+private fun buildSentenceAnniversaryReminder(
+    settings: ReminderSettings,
+    entries: List<SentenceEntry>,
+    today: Calendar,
+    dateKey: String
+): ReminderPopupState? {
+    if (!settings.anniversaryEnabled) return null
+    val todayMonth = today.get(Calendar.MONTH)
+    val todayDay = today.get(Calendar.DAY_OF_MONTH)
+    val match = entries
+        .asSequence()
+        .map { entry -> entry to Calendar.getInstance(Locale.CHINA).apply { timeInMillis = entry.createdAt } }
+        .filter { (_, created) ->
+            created.get(Calendar.MONTH) == todayMonth &&
+                created.get(Calendar.DAY_OF_MONTH) == todayDay &&
+                today.get(Calendar.YEAR) - created.get(Calendar.YEAR) >= 1
+        }
+        .sortedByDescending { (entry, _) -> entry.createdAt }
+        .firstOrNull() ?: return null
+    val years = today.get(Calendar.YEAR) - match.second.get(Calendar.YEAR)
+    return ReminderPopupState(
+        type = ReminderPopupType.SentenceAnniversary,
+        title = "句子周年回顾",
+        message = "这条句子是 ${years} 年前的今天写下的。",
+        imageKey = "new_year",
+        dismissKey = "sentence_anniversary_$dateKey"
+    )
+}
+
+private fun buildFestivalReminder(
+    settings: ReminderSettings,
+    today: Calendar,
+    dateKey: String
+): ReminderPopupState? {
+    if (!settings.festivalEnabled) return null
+    val festival = festivalFor(today) ?: return null
+    return ReminderPopupState(
+        type = ReminderPopupType.Festival,
+        title = festival.title,
+        message = festival.message,
+        imageKey = festival.imageKey,
+        dismissKey = "festival_${festival.imageKey}_$dateKey"
+    )
+}
+
+private data class FestivalReminder(
+    val title: String,
+    val message: String,
+    val imageKey: String
+)
+
+private fun festivalFor(today: Calendar): FestivalReminder? {
+    val year = today.get(Calendar.YEAR)
+    val month = today.get(Calendar.MONTH) + 1
+    val day = today.get(Calendar.DAY_OF_MONTH)
+    val fixed = when (month to day) {
+        1 to 1 -> FestivalReminder("元旦快乐", "新岁启封，万事可写。", "new_year")
+        2 to 14 -> FestivalReminder("情人节快乐", "愿所念皆有回响。", "valentine")
+        3 to 12 -> FestivalReminder("植树节快乐", "把春天写进土壤。", "arbor_day")
+        5 to 1 -> FestivalReminder("劳动节快乐", "愿每份努力都有回声。", "labor_day")
+        5 to 4 -> FestivalReminder("青年节快乐", "愿心中有光，笔下有路。", "youth_day")
+        6 to 1 -> FestivalReminder("儿童节快乐", "愿好奇心一直发光。", "childrens_day")
+        9 to 10 -> FestivalReminder("教师节快乐", "愿教诲如灯，照见来路。", "teachers_day")
+        10 to 1 -> FestivalReminder("国庆快乐", "山河无恙，笔下有光。", "national_day")
+        12 to 25 -> FestivalReminder("圣诞快乐", "愿冬夜有光，心事有暖。", "christmas")
+        else -> null
+    }
+    if (fixed != null) return fixed
+
+    if (month == 5 && day == nthWeekdayOfMonth(year, Calendar.MAY, Calendar.SUNDAY, 2)) {
+        return FestivalReminder("母亲节快乐", "愿爱被看见，也被好好珍藏。", "mothers_day")
+    }
+    if (month == 6 && day == nthWeekdayOfMonth(year, Calendar.JUNE, Calendar.SUNDAY, 3)) {
+        return FestivalReminder("父亲节快乐", "愿沉默的爱也被听见。", "fathers_day")
+    }
+
+    val table = solarFestivalTable2026To2035[year]?.get("%02d-%02d".format(month, day))
+    return table
+}
+
+// 农历节日与清明先内置 2026-2035 日期表，后续若接入更完整农历算法，可集中替换这里。
+private val solarFestivalTable2026To2035: Map<Int, Map<String, FestivalReminder>> = mapOf(
+    2026 to mapOf(
+        "02-17" to FestivalReminder("春节快乐", "新岁开笔，万事生辉。", "spring_festival"),
+        "03-03" to FestivalReminder("元宵快乐", "灯火团圆，心事皆暖。", "lantern_festival"),
+        "04-05" to FestivalReminder("清明安康", "雨落春深，念有归处。", "qingming"),
+        "06-19" to FestivalReminder("端午安康", "粽香入夏，纸上生风。", "dragon_boat"),
+        "08-19" to FestivalReminder("七夕快乐", "星河有约，所念成诗。", "qixi"),
+        "09-25" to FestivalReminder("中秋快乐", "月满人间，纸上团圆。", "mid_autumn"),
+        "10-18" to FestivalReminder("重阳安康", "秋高意远，念念长安。", "double_ninth"),
+        "02-16" to FestivalReminder("除夕快乐", "岁末围炉，万事更新。", "new_year_eve")
+    ),
+    2027 to mapOf(
+        "02-06" to FestivalReminder("春节快乐", "新岁开笔，万事生辉。", "spring_festival"),
+        "02-20" to FestivalReminder("元宵快乐", "灯火团圆，心事皆暖。", "lantern_festival"),
+        "04-05" to FestivalReminder("清明安康", "雨落春深，念有归处。", "qingming"),
+        "06-09" to FestivalReminder("端午安康", "粽香入夏，纸上生风。", "dragon_boat"),
+        "08-08" to FestivalReminder("七夕快乐", "星河有约，所念成诗。", "qixi"),
+        "09-15" to FestivalReminder("中秋快乐", "月满人间，纸上团圆。", "mid_autumn"),
+        "10-08" to FestivalReminder("重阳安康", "秋高意远，念念长安。", "double_ninth"),
+        "02-05" to FestivalReminder("除夕快乐", "岁末围炉，万事更新。", "new_year_eve")
+    ),
+    2028 to mapOf(
+        "01-26" to FestivalReminder("春节快乐", "新岁开笔，万事生辉。", "spring_festival"),
+        "02-09" to FestivalReminder("元宵快乐", "灯火团圆，心事皆暖。", "lantern_festival"),
+        "04-04" to FestivalReminder("清明安康", "雨落春深，念有归处。", "qingming"),
+        "05-28" to FestivalReminder("端午安康", "粽香入夏，纸上生风。", "dragon_boat"),
+        "07-28" to FestivalReminder("七夕快乐", "星河有约，所念成诗。", "qixi"),
+        "09-03" to FestivalReminder("中秋快乐", "月满人间，纸上团圆。", "mid_autumn"),
+        "09-27" to FestivalReminder("重阳安康", "秋高意远，念念长安。", "double_ninth"),
+        "01-25" to FestivalReminder("除夕快乐", "岁末围炉，万事更新。", "new_year_eve")
+    ),
+    2029 to mapOf(
+        "02-13" to FestivalReminder("春节快乐", "新岁开笔，万事生辉。", "spring_festival"),
+        "02-27" to FestivalReminder("元宵快乐", "灯火团圆，心事皆暖。", "lantern_festival"),
+        "04-04" to FestivalReminder("清明安康", "雨落春深，念有归处。", "qingming"),
+        "06-16" to FestivalReminder("端午安康", "粽香入夏，纸上生风。", "dragon_boat"),
+        "08-16" to FestivalReminder("七夕快乐", "星河有约，所念成诗。", "qixi"),
+        "09-22" to FestivalReminder("中秋快乐", "月满人间，纸上团圆。", "mid_autumn"),
+        "10-16" to FestivalReminder("重阳安康", "秋高意远，念念长安。", "double_ninth"),
+        "02-12" to FestivalReminder("除夕快乐", "岁末围炉，万事更新。", "new_year_eve")
+    ),
+    2030 to mapOf(
+        "02-03" to FestivalReminder("春节快乐", "新岁开笔，万事生辉。", "spring_festival"),
+        "02-17" to FestivalReminder("元宵快乐", "灯火团圆，心事皆暖。", "lantern_festival"),
+        "04-05" to FestivalReminder("清明安康", "雨落春深，念有归处。", "qingming"),
+        "06-05" to FestivalReminder("端午安康", "粽香入夏，纸上生风。", "dragon_boat"),
+        "08-05" to FestivalReminder("七夕快乐", "星河有约，所念成诗。", "qixi"),
+        "09-12" to FestivalReminder("中秋快乐", "月满人间，纸上团圆。", "mid_autumn"),
+        "10-05" to FestivalReminder("重阳安康", "秋高意远，念念长安。", "double_ninth"),
+        "02-02" to FestivalReminder("除夕快乐", "岁末围炉，万事更新。", "new_year_eve")
+    ),
+    2031 to mapOf(
+        "01-23" to FestivalReminder("春节快乐", "新岁开笔，万事生辉。", "spring_festival"),
+        "02-06" to FestivalReminder("元宵快乐", "灯火团圆，心事皆暖。", "lantern_festival"),
+        "04-05" to FestivalReminder("清明安康", "雨落春深，念有归处。", "qingming"),
+        "05-25" to FestivalReminder("端午安康", "粽香入夏，纸上生风。", "dragon_boat"),
+        "07-25" to FestivalReminder("七夕快乐", "星河有约，所念成诗。", "qixi"),
+        "09-01" to FestivalReminder("中秋快乐", "月满人间，纸上团圆。", "mid_autumn"),
+        "09-25" to FestivalReminder("重阳安康", "秋高意远，念念长安。", "double_ninth"),
+        "01-22" to FestivalReminder("除夕快乐", "岁末围炉，万事更新。", "new_year_eve")
+    ),
+    2032 to mapOf(
+        "02-11" to FestivalReminder("春节快乐", "新岁开笔，万事生辉。", "spring_festival"),
+        "02-25" to FestivalReminder("元宵快乐", "灯火团圆，心事皆暖。", "lantern_festival"),
+        "04-04" to FestivalReminder("清明安康", "雨落春深，念有归处。", "qingming"),
+        "06-12" to FestivalReminder("端午安康", "粽香入夏，纸上生风。", "dragon_boat"),
+        "08-12" to FestivalReminder("七夕快乐", "星河有约，所念成诗。", "qixi"),
+        "09-19" to FestivalReminder("中秋快乐", "月满人间，纸上团圆。", "mid_autumn"),
+        "10-12" to FestivalReminder("重阳安康", "秋高意远，念念长安。", "double_ninth"),
+        "02-10" to FestivalReminder("除夕快乐", "岁末围炉，万事更新。", "new_year_eve")
+    ),
+    2033 to mapOf(
+        "01-31" to FestivalReminder("春节快乐", "新岁开笔，万事生辉。", "spring_festival"),
+        "02-14" to FestivalReminder("元宵快乐", "灯火团圆，心事皆暖。", "lantern_festival"),
+        "04-04" to FestivalReminder("清明安康", "雨落春深，念有归处。", "qingming"),
+        "06-01" to FestivalReminder("端午安康", "粽香入夏，纸上生风。", "dragon_boat"),
+        "08-01" to FestivalReminder("七夕快乐", "星河有约，所念成诗。", "qixi"),
+        "09-08" to FestivalReminder("中秋快乐", "月满人间，纸上团圆。", "mid_autumn"),
+        "10-01" to FestivalReminder("重阳安康", "秋高意远，念念长安。", "double_ninth"),
+        "01-30" to FestivalReminder("除夕快乐", "岁末围炉，万事更新。", "new_year_eve")
+    ),
+    2034 to mapOf(
+        "02-19" to FestivalReminder("春节快乐", "新岁开笔，万事生辉。", "spring_festival"),
+        "03-05" to FestivalReminder("元宵快乐", "灯火团圆，心事皆暖。", "lantern_festival"),
+        "04-05" to FestivalReminder("清明安康", "雨落春深，念有归处。", "qingming"),
+        "06-20" to FestivalReminder("端午安康", "粽香入夏，纸上生风。", "dragon_boat"),
+        "08-20" to FestivalReminder("七夕快乐", "星河有约，所念成诗。", "qixi"),
+        "09-27" to FestivalReminder("中秋快乐", "月满人间，纸上团圆。", "mid_autumn"),
+        "10-20" to FestivalReminder("重阳安康", "秋高意远，念念长安。", "double_ninth"),
+        "02-18" to FestivalReminder("除夕快乐", "岁末围炉，万事更新。", "new_year_eve")
+    ),
+    2035 to mapOf(
+        "02-08" to FestivalReminder("春节快乐", "新岁开笔，万事生辉。", "spring_festival"),
+        "02-22" to FestivalReminder("元宵快乐", "灯火团圆，心事皆暖。", "lantern_festival"),
+        "04-05" to FestivalReminder("清明安康", "雨落春深，念有归处。", "qingming"),
+        "06-10" to FestivalReminder("端午安康", "粽香入夏，纸上生风。", "dragon_boat"),
+        "08-10" to FestivalReminder("七夕快乐", "星河有约，所念成诗。", "qixi"),
+        "09-16" to FestivalReminder("中秋快乐", "月满人间，纸上团圆。", "mid_autumn"),
+        "10-09" to FestivalReminder("重阳安康", "秋高意远，念念长安。", "double_ninth"),
+        "02-07" to FestivalReminder("除夕快乐", "岁末围炉，万事更新。", "new_year_eve")
+    )
+)
+
+private fun nthWeekdayOfMonth(year: Int, month: Int, weekday: Int, nth: Int): Int {
+    val calendar = Calendar.getInstance(Locale.CHINA).apply {
+        set(Calendar.YEAR, year)
+        set(Calendar.MONTH, month)
+        set(Calendar.DAY_OF_MONTH, 1)
+    }
+    var count = 0
+    while (calendar.get(Calendar.MONTH) == month) {
+        if (calendar.get(Calendar.DAY_OF_WEEK) == weekday) {
+            count += 1
+            if (count == nth) return calendar.get(Calendar.DAY_OF_MONTH)
+        }
+        calendar.add(Calendar.DAY_OF_MONTH, 1)
+    }
+    return -1
+}
+
+private fun reminderDateKey(calendar: Calendar): String {
+    return "%04d%02d%02d".format(
+        calendar.get(Calendar.YEAR),
+        calendar.get(Calendar.MONTH) + 1,
+        calendar.get(Calendar.DAY_OF_MONTH)
+    )
+}
+
+private fun Calendar.copyAtStartOfDay(): Calendar {
+    return (clone() as Calendar).apply {
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }
+}
+
+private fun formatReminderDate(date: Date): String {
+    return SimpleDateFormat("yyyy年M月d日 HH:mm", Locale.CHINA).format(date)
 }
 
 class SuJianViewModelFactory(
