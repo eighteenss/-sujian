@@ -52,6 +52,7 @@ import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Category
+import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -167,6 +168,17 @@ fun SuJianApp(viewModel: SuJianViewModel) {
     var reportReturnPage by remember { mutableStateOf(MainPage.Mine) }
     var pendingPrivateAlbum by remember { mutableStateOf<AlbumEntry?>(null) }
     var unlockedPrivateAlbumIds by remember { mutableStateOf(emptySet<Long>()) }
+
+    if (!uiState.initialSetupComplete) {
+        InitialSetupFlow(
+            profile = uiState.profile,
+            onComplete = { profile ->
+                viewModel.completeInitialSetup(profile)
+                currentPage = MainPage.Home
+            }
+        )
+        return
+    }
 
     if (editorState != null) {
         PublishScreen(
@@ -318,6 +330,227 @@ private enum class MainPage {
     Security,
     AlbumPasswordSecurity,
     Reminders
+}
+
+private data class OnboardingIntroItem(
+    val imageRes: Int,
+    val title: String,
+    val message: String
+)
+
+private val onboardingIntroItems = listOf(
+    OnboardingIntroItem(
+        imageRes = R.drawable.onboarding_intro_1,
+        title = "你好，我是素笺",
+        message = "我会陪你收起那些忽然击中心口的句子，让它们慢慢长成你的私人纸页。"
+    ),
+    OnboardingIntroItem(
+        imageRes = R.drawable.onboarding_intro_2,
+        title = "我会替你整理",
+        message = "标签、来源、专辑和提醒都交给我，你只管把当下想留下的话写下来。"
+    ),
+    OnboardingIntroItem(
+        imageRes = R.drawable.onboarding_intro_3,
+        title = "从一张空白开始",
+        message = "先告诉我该怎么称呼你。之后每一次打开，我都会回到你的句子身边。"
+    )
+)
+
+@Composable
+private fun InitialSetupFlow(
+    profile: UserProfile,
+    onComplete: (UserProfile) -> Unit
+) {
+    var introIndex by remember { mutableStateOf(0) }
+    var accountVisible by remember { mutableStateOf(false) }
+
+    if (accountVisible) {
+        InitialAccountSetupScreen(profile = profile, onComplete = onComplete)
+    } else {
+        InitialIntroScreen(
+            index = introIndex,
+            onPrevious = { introIndex = (introIndex - 1).coerceAtLeast(0) },
+            onNext = { introIndex = (introIndex + 1).coerceAtMost(onboardingIntroItems.lastIndex) },
+            onStart = { accountVisible = true }
+        )
+    }
+}
+
+@Composable
+private fun InitialIntroScreen(
+    index: Int,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+    onStart: () -> Unit
+) {
+    val item = onboardingIntroItems[index]
+    Box(modifier = Modifier.fillMaxSize()) {
+        Image(
+            painter = painterResource(item.imageRes),
+            contentDescription = null,
+            modifier = Modifier.fillMaxSize(),
+            contentScale = ContentScale.Crop
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background.copy(alpha = 0.26f))
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .navigationBarsPadding()
+                .padding(horizontal = 24.dp, vertical = 28.dp),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Spacer(modifier = Modifier.height(32.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Text(
+                    text = item.title,
+                    style = MaterialTheme.typography.headlineLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFF201A16)
+                )
+                Text(
+                    text = item.message,
+                    style = MaterialTheme.typography.titleMedium,
+                    lineHeight = 28.sp,
+                    color = Color(0xFF4D4038)
+                )
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        onClick = onPrevious,
+                        enabled = index > 0
+                    ) {
+                        Icon(Icons.Default.ChevronLeft, contentDescription = "上一页")
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        onboardingIntroItems.forEachIndexed { page, _ ->
+                            Box(
+                                modifier = Modifier
+                                    .size(if (page == index) 10.dp else 7.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(
+                                        if (page == index) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.outlineVariant
+                                    )
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = onNext,
+                        enabled = index < onboardingIntroItems.lastIndex
+                    ) {
+                        Icon(Icons.Default.ChevronRight, contentDescription = "下一页")
+                    }
+                }
+                if (index == onboardingIntroItems.lastIndex) {
+                    Button(
+                        onClick = onStart,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text("开始体验")
+                    }
+                } else {
+                    Spacer(modifier = Modifier.height(48.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun InitialAccountSetupScreen(
+    profile: UserProfile,
+    onComplete: (UserProfile) -> Unit
+) {
+    var username by remember(profile) { mutableStateOf(profile.username) }
+    var gender by remember(profile) { mutableStateOf(profile.gender.ifBlank { DefaultGender }) }
+    var birthdayMillis by remember(profile) {
+        mutableStateOf(profile.birthdayMillis.takeIf { it > 0L } ?: todayStartMillisForUi())
+    }
+    Box(modifier = Modifier.fillMaxSize()) {
+        Image(
+            painter = painterResource(R.drawable.onboarding_account_bg),
+            contentDescription = null,
+            modifier = Modifier.fillMaxSize(),
+            contentScale = ContentScale.Crop
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background.copy(alpha = 0.34f))
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 28.dp),
+            verticalArrangement = Arrangement.Center
+        ) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(8.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f)
+                )
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("创建你的素笺账号", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                        Text(
+                            "只需要一点点信息，我就能把提醒和报告写得更像你的。",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    OutlinedTextField(
+                        value = username,
+                        onValueChange = { username = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("用户名") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(8.dp)
+                    )
+                    ProfileGenderSelector(value = gender, onChange = { gender = it })
+                    ProfileBirthdaySelector(
+                        birthdayMillis = birthdayMillis,
+                        onChange = { birthdayMillis = it }
+                    )
+                    Button(
+                        onClick = {
+                            onComplete(
+                                UserProfile(
+                                    avatarUri = profile.avatarUri,
+                                    username = username,
+                                    tagline = profile.tagline,
+                                    gender = gender,
+                                    birthdayMillis = birthdayMillis
+                                )
+                            )
+                        },
+                        enabled = username.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text("进入素笺")
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable

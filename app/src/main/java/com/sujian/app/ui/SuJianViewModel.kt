@@ -122,6 +122,7 @@ data class SuJianUiState(
     val reminderSettings: ReminderSettings = ReminderSettings(),
     val reminderPopup: ReminderPopupState? = null,
     val profile: UserProfile = UserProfile(),
+    val initialSetupComplete: Boolean = true,
     val backupStatus: BackupStatus? = null,
     val importStatus: ImportStatus? = null,
     val albums: List<AlbumEntry> = emptyList(),
@@ -155,6 +156,7 @@ private data class RuntimePrefsState(
     val reminderSettings: ReminderSettings,
     val reminderPopup: ReminderPopupState?,
     val profile: UserProfile,
+    val initialSetupComplete: Boolean,
     val backupStatus: BackupStatus?,
     val importStatus: ImportStatus?
 )
@@ -167,6 +169,11 @@ private data class ReminderRuntimeState(
 private data class OperationStatusState(
     val backupStatus: BackupStatus?,
     val importStatus: ImportStatus?
+)
+
+private data class ProfileSetupState(
+    val profile: UserProfile,
+    val initialSetupComplete: Boolean
 )
 
 class SuJianViewModel(private val repository: SentenceRepository) : ViewModel() {
@@ -184,6 +191,7 @@ class SuJianViewModel(private val repository: SentenceRepository) : ViewModel() 
         )
     )
     private val profile = MutableStateFlow(repository.getProfile())
+    private val initialSetupComplete = MutableStateFlow(repository.isInitialSetupComplete())
     private val reminderSettings = MutableStateFlow(repository.getReminderSettings())
     private val reminderQueue = MutableStateFlow<List<ReminderPopupState>>(emptyList())
     private val backupStatus = MutableStateFlow<BackupStatus?>(null)
@@ -272,19 +280,27 @@ class SuJianViewModel(private val repository: SentenceRepository) : ViewModel() 
         OperationStatusState(backup, imported)
     }
 
+    private val profileSetupState = combine(
+        profile,
+        initialSetupComplete
+    ) { profileState, setupComplete ->
+        ProfileSetupState(profileState, setupComplete)
+    }
+
     private val runtimePrefsState = combine(
         backupPath,
         backupReminder,
         reminderRuntimeState,
-        profile,
+        profileSetupState,
         operationStatusState
-    ) { path, reminder, reminders, profileState, operation ->
+    ) { path, reminder, reminders, profileSetup, operation ->
         RuntimePrefsState(
             backupPath = path,
             backupReminder = reminder,
             reminderSettings = reminders.settings,
             reminderPopup = reminders.popup,
-            profile = profileState,
+            profile = profileSetup.profile,
+            initialSetupComplete = profileSetup.initialSetupComplete,
             backupStatus = operation.backupStatus,
             importStatus = operation.importStatus
         )
@@ -300,6 +316,7 @@ class SuJianViewModel(private val repository: SentenceRepository) : ViewModel() 
             reminderSettings = runtime.reminderSettings,
             reminderPopup = runtime.reminderPopup,
             profile = runtime.profile,
+            initialSetupComplete = runtime.initialSetupComplete,
             backupStatus = runtime.backupStatus,
             importStatus = runtime.importStatus
         )
@@ -569,6 +586,13 @@ class SuJianViewModel(private val repository: SentenceRepository) : ViewModel() 
     fun setProfile(value: UserProfile) {
         repository.setProfile(value)
         profile.value = repository.getProfile()
+    }
+
+    fun completeInitialSetup(value: UserProfile) {
+        repository.setProfile(value)
+        repository.markInitialSetupComplete()
+        profile.value = repository.getProfile()
+        initialSetupComplete.value = true
     }
 
     fun setAnniversaryReminderEnabled(enabled: Boolean) {

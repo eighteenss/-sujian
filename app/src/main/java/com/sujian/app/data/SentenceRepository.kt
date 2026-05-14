@@ -83,6 +83,14 @@ class SentenceRepository(
         )
     }
 
+    fun isInitialSetupComplete(): Boolean {
+        return profilePrefs.getBoolean("initial_setup_complete", false) || profilePrefs.contains("username")
+    }
+
+    fun markInitialSetupComplete() {
+        profilePrefs.edit().putBoolean("initial_setup_complete", true).apply()
+    }
+
     fun setProfile(profile: UserProfile) {
         profilePrefs.edit()
             .putString("avatar_uri", profile.avatarUri.trim())
