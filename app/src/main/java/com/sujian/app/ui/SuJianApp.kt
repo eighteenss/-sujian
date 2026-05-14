@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -38,6 +39,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
@@ -52,6 +54,7 @@ import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Category
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
@@ -68,13 +71,14 @@ import androidx.compose.material.icons.filled.Inbox
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Label
 import androidx.compose.material.icons.filled.LibraryBooks
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -96,6 +100,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -103,12 +108,14 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -124,6 +131,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -135,8 +144,11 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.sujian.app.data.AlbumEntry
 import com.sujian.app.data.AlbumSentenceCrossRef
+import com.sujian.app.data.HomeCarouselSettings
+import com.sujian.app.data.PersonalizationSettings
 import com.sujian.app.data.SentenceEntry
 import com.sujian.app.data.ReminderSettings
+import com.sujian.app.data.SavedSearchFilter
 import com.sujian.app.data.UserProfile
 import com.sujian.app.data.DefaultGender
 import com.sujian.app.data.DefaultTagline
@@ -198,7 +210,19 @@ fun SuJianApp(viewModel: SuJianViewModel) {
             uiState = uiState,
             onQueryChange = viewModel::setQuery,
             onSearchScopeChange = viewModel::setSearchScope,
+            onSearchSortChange = viewModel::setSearchSort,
             onToggleFavorites = viewModel::toggleFavoritesOnly,
+            onRecordRecentSearch = viewModel::recordRecentSearch,
+            onSaveSearchFilter = viewModel::saveCurrentSearchFilter,
+            onApplySavedSearchFilter = viewModel::applySavedSearchFilter,
+            onCustomCarouselEnabledChange = viewModel::setCustomCarouselEnabled,
+            onCustomCarouselSentenceIdsChange = viewModel::setCustomCarouselSentenceIds,
+            onCustomCarouselTitleChange = viewModel::setCustomCarouselTitle,
+            onCarouselAutoIntervalChange = viewModel::setCarouselAutoIntervalSeconds,
+            onDetailFontChange = viewModel::setDetailFontId,
+            onThemeSelect = viewModel::setSelectedThemeId,
+            onThemeSaturationChange = viewModel::setThemeSaturation,
+            onThemeTransparencyChange = viewModel::setThemeTransparency,
             onCreate = viewModel::startCreate,
             onNavigate = { page -> currentPage = page },
             onOpenReport = { returnPage ->
@@ -303,6 +327,7 @@ fun SuJianApp(viewModel: SuJianViewModel) {
 
 private enum class MainPage {
     Home,
+    Search,
     Sentences,
     SentenceDetail,
     AlbumDetail,
@@ -329,7 +354,15 @@ private enum class MainPage {
     OfflinePrivacy,
     Security,
     AlbumPasswordSecurity,
-    Reminders
+    Reminders,
+    Personalization,
+    ThemeSettings,
+    TemplateSettings,
+    FontSettings,
+    CarouselSettings,
+    FavoriteCarouselSettings,
+    RecentCarouselSettings,
+    CustomCarouselSettings
 }
 
 private data class OnboardingIntroItem(
@@ -337,6 +370,66 @@ private data class OnboardingIntroItem(
     val title: String,
     val message: String
 )
+
+private data class ThemePreset(
+    val id: String,
+    val name: String,
+    val hint: String,
+    val color: Color
+)
+
+private data class DetailFontOption(
+    val id: String,
+    val name: String,
+    val preview: String,
+    val fontFamily: FontFamily?
+)
+
+private val themePresets = listOf(
+    ThemePreset("mint", "薄荷晨光", "清亮、安静，适合日常摘录", Color(0xFF8FE3C0)),
+    ThemePreset("peach", "桃汽午后", "温柔明亮，带一点轻快", Color(0xFFFFB7A5)),
+    ThemePreset("lemon", "柠檬信笺", "轻盈醒目，像纸边的阳光", Color(0xFFFFE082)),
+    ThemePreset("lilac", "浅紫云影", "柔和、有梦感，不压文字", Color(0xFFC8B6FF)),
+    ThemePreset("sky", "晴空碎冰", "干净透亮，适合长段阅读", Color(0xFF91D5FF)),
+    ThemePreset("rose", "玫瑰软糖", "明亮但不过甜的收藏感", Color(0xFFFF9EB5)),
+    ThemePreset("sage", "鼠尾草风", "低饱和绿，温润耐看", Color(0xFFA8D5BA)),
+    ThemePreset("apricot", "杏子微雨", "淡橙与纸色相近，柔软自然", Color(0xFFFFC89A))
+)
+
+private val detailFontOptions = listOf(
+    DetailFontOption("default", "系统默认", "回到素笺原本的清爽字形", null),
+    DetailFontOption("wenkai", "霞鹜文楷", "白云千载空悠悠", FontFamily(Font(R.font.lxgw_wenkai_lite_regular))),
+    DetailFontOption("mashan", "马善政行楷", "山月不知心里事", FontFamily(Font(R.font.ma_shan_zheng_regular))),
+    DetailFontOption("maocao", "刘建毛草", "人间有味是清欢", FontFamily(Font(R.font.liu_jian_mao_cao_regular))),
+    DetailFontOption("longcang", "龙藏体", "灯火可亲，字句可藏", FontFamily(Font(R.font.long_cang_regular))),
+    DetailFontOption("zhimang", "志莽行书", "风过素笺，墨色未干", FontFamily(Font(R.font.zhi_mang_xing_regular))),
+    DetailFontOption("jason1", "清松手写一", "春水初生，春林初盛", FontFamily(Font(R.font.jason_handwriting_1))),
+    DetailFontOption("jason2", "清松手写二", "山中何事，松花酿酒", FontFamily(Font(R.font.jason_handwriting_2))),
+    DetailFontOption("jason5", "清松手写五", "一纸晴光，半窗花影", FontFamily(Font(R.font.jason_handwriting_5))),
+    DetailFontOption("jason7", "清松手写七", "旧句新读，仍有回声", FontFamily(Font(R.font.jason_handwriting_7))),
+    DetailFontOption("jason9", "清松手写九", "慢慢写下，慢慢记得", FontFamily(Font(R.font.jason_handwriting_9))),
+    DetailFontOption("beifang_xingshu", "北方行书", "长风入墨，笔意舒展", FontFamily(Font(R.font.beifang_xingshu))),
+    DetailFontOption("beifeng_gangbi_kaishu", "北风钢笔楷书", "硬笔有骨，端正清朗", FontFamily(Font(R.font.beifeng_gangbi_kaishu))),
+    DetailFontOption("boyang_liuti", "博洋柳体", "柳骨清秀，字有余韵", FontFamily(Font(R.font.boyang_liuti))),
+    DetailFontOption("boyang_kaiti", "博洋楷体", "一笔一画，安静停驻", FontFamily(Font(R.font.boyang_kaiti))),
+    DetailFontOption("boyang_outi", "博洋欧体", "骨力沉稳，纸上生风", FontFamily(Font(R.font.boyang_outi))),
+    DetailFontOption("boyang_xingshu", "博洋行书", "行云入句，轻快自然", FontFamily(Font(R.font.boyang_xingshu))),
+    DetailFontOption("boyang_xingkai", "博洋行楷", "楷中带行，温雅耐读", FontFamily(Font(R.font.boyang_xingkai))),
+    DetailFontOption("fangzheng_baiqiu_kaishu", "柏求楷书", "温润楷意，清雅成章", FontFamily(Font(R.font.fangzheng_baiqiu_kaishu))),
+    DetailFontOption("fangzheng_shoujin", "方正瘦金书", "瘦劲明丽，锋芒清贵", FontFamily(Font(R.font.fangzheng_shoujin))),
+    DetailFontOption("fangzheng_yingbi_kaishu", "方正硬笔楷书", "硬笔端方，读来稳当", FontFamily(Font(R.font.fangzheng_yingbi_kaishu))),
+    DetailFontOption("fangzheng_yingbi_xingshu", "方正硬笔行书", "硬笔行意，流畅轻盈", FontFamily(Font(R.font.fangzheng_yingbi_xingshu))),
+    DetailFontOption("duanning_yingbi_xingshu", "段宁硬笔行书", "笔画舒展，像随手札记", FontFamily(Font(R.font.duanning_yingbi_xingshu))),
+    DetailFontOption("hanyi_kaiti", "汉仪楷体", "楷意纯净，适合长读", FontFamily(Font(R.font.hanyi_kaiti))),
+    DetailFontOption("chaoshiji_ximaokai", "超世纪细毛楷", "细笔温柔，纸色更淡", FontFamily(Font(R.font.chaoshiji_ximaokai))),
+    DetailFontOption("chaoshiji_xixingshu", "超世纪细行书", "细行如风，轻轻落纸", FontFamily(Font(R.font.chaoshiji_xixingshu))),
+    DetailFontOption("chaoyan_zete_maokai", "超研泽特毛楷", "毛笔楷意，厚而不重", FontFamily(Font(R.font.chaoyan_zete_maokai))),
+    DetailFontOption("chendaiming_yingbi", "陈代明硬笔体", "日常手写，亲切松弛", FontFamily(Font(R.font.chendaiming_yingbi))),
+    DetailFontOption("chenxudong", "陈旭东字体", "手写清劲，句子更有呼吸", FontFamily(Font(R.font.chenxudong))),
+    DetailFontOption("chenjing", "陈静的字", "轻巧柔和，像私人便签", FontFamily(Font(R.font.chenjing)))
+)
+
+private val LocalSentenceFontFamily = staticCompositionLocalOf<FontFamily> { FontFamily.Serif }
 
 private val onboardingIntroItems = listOf(
     OnboardingIntroItem(
@@ -670,13 +763,39 @@ private fun String.toReminderDrawableRes(): Int {
     }
 }
 
+private fun Color.adjustSaturation(factor: Float): Color {
+    val gray = red * 0.299f + green * 0.587f + blue * 0.114f
+    return Color(
+        red = (gray + (red - gray) * factor).coerceIn(0f, 1f),
+        green = (gray + (green - gray) * factor).coerceIn(0f, 1f),
+        blue = (gray + (blue - gray) * factor).coerceIn(0f, 1f),
+        alpha = alpha
+    )
+}
+
+private fun detailFontFamily(fontId: String): FontFamily {
+    return detailFontOptions.firstOrNull { it.id == fontId }?.fontFamily ?: FontFamily.Default
+}
+
 @Composable
 private fun SuJianScreen(
     currentPage: MainPage,
     uiState: SuJianUiState,
     onQueryChange: (String) -> Unit,
     onSearchScopeChange: (SearchScope) -> Unit,
+    onSearchSortChange: (SearchSort) -> Unit,
     onToggleFavorites: () -> Unit,
+    onRecordRecentSearch: () -> Unit,
+    onSaveSearchFilter: () -> Unit,
+    onApplySavedSearchFilter: (SavedSearchFilter) -> Unit,
+    onCustomCarouselEnabledChange: (Boolean) -> Unit,
+    onCustomCarouselSentenceIdsChange: (List<Long>) -> Unit,
+    onCustomCarouselTitleChange: (String) -> Unit,
+    onCarouselAutoIntervalChange: (Int) -> Unit,
+    onDetailFontChange: (String) -> Unit,
+    onThemeSelect: (String) -> Unit,
+    onThemeSaturationChange: (Float) -> Unit,
+    onThemeTransparencyChange: (Float) -> Unit,
     onCreate: () -> Unit,
     onNavigate: (MainPage) -> Unit,
     onOpenReport: (MainPage) -> Unit,
@@ -716,11 +835,12 @@ private fun SuJianScreen(
     onDeleteSource: (SourceItem) -> Unit,
     onMergeSource: (SourceItem, SourceItem) -> Unit
 ) {
-    Scaffold(
-        bottomBar = {
-            NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+    CompositionLocalProvider(LocalSentenceFontFamily provides detailFontFamily(uiState.personalizationSettings.detailFontId)) {
+        Scaffold(
+            bottomBar = {
+                NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                 NavigationBarItem(
-                    selected = currentPage == MainPage.Home,
+                    selected = currentPage == MainPage.Home || currentPage == MainPage.Search,
                     onClick = { onNavigate(MainPage.Home) },
                     icon = { Icon(Icons.Default.Home, contentDescription = null) },
                     label = { Text("首页") }
@@ -735,7 +855,7 @@ private fun SuJianScreen(
                     selected = false,
                     onClick = onCreate,
                     icon = { Icon(Icons.Default.Add, contentDescription = null) },
-                    label = { Text("＋") }
+                    label = { Text("发布") }
                 )
                 NavigationBarItem(
                     selected = currentPage != MainPage.Home && currentPage != MainPage.Sentences && currentPage != MainPage.AlbumDetail,
@@ -743,17 +863,35 @@ private fun SuJianScreen(
                     icon = { Icon(Icons.Default.Person, contentDescription = null) },
                     label = { Text("我的") }
                 )
-            }
-        },
-        containerColor = MaterialTheme.colorScheme.background
-    ) { padding ->
+                }
+            },
+            containerColor = MaterialTheme.colorScheme.background
+        ) { padding ->
         when (currentPage) {
             MainPage.Home -> HomeScreen(
                 uiState = uiState,
                 modifier = Modifier.padding(padding),
+                onEdit = onEdit,
+                onToggleFavorite = onToggleFavorite,
+                onDelete = onDelete,
+                onOpenDetail = onOpenSentenceDetail,
+                onOpenSearch = { onNavigate(MainPage.Search) },
+                onConfigureCustomCarousel = { onNavigate(MainPage.CustomCarouselSettings) }
+            )
+            MainPage.Search -> SearchScreen(
+                uiState = uiState,
+                modifier = Modifier.padding(padding),
+                onBack = {
+                    onRecordRecentSearch()
+                    onNavigate(MainPage.Home)
+                },
                 onQueryChange = onQueryChange,
                 onSearchScopeChange = onSearchScopeChange,
+                onSearchSortChange = onSearchSortChange,
                 onToggleFavorites = onToggleFavorites,
+                onRecordRecentSearch = onRecordRecentSearch,
+                onSaveSearchFilter = onSaveSearchFilter,
+                onApplySavedSearchFilter = onApplySavedSearchFilter,
                 onEdit = onEdit,
                 onToggleFavorite = onToggleFavorite,
                 onDelete = onDelete,
@@ -817,6 +955,7 @@ private fun SuJianScreen(
                 } else {
                     SentenceDetailScreen(
                         entry = entry,
+                        settings = uiState.personalizationSettings,
                         modifier = Modifier.padding(padding),
                         onBack = { onNavigate(detailReturnPage) },
                         onEdit = { onEdit(entry) },
@@ -840,6 +979,7 @@ private fun SuJianScreen(
                 onUntaggedSentencesClick = { onNavigate(MainPage.UntaggedSentences) },
                 onTagSentencesClick = { onNavigate(MainPage.TagSentences) },
                 onSourceSentencesClick = { onNavigate(MainPage.SourceSentences) },
+                onPersonalizationClick = { onNavigate(MainPage.Personalization) },
                 onAboutClick = { onNavigate(MainPage.About) },
                 onYearReportClick = { onOpenReport(MainPage.Mine) }
             )
@@ -851,7 +991,7 @@ private fun SuJianScreen(
                 onEdit = onEdit,
                 onToggleFavorite = onToggleFavorite,
                 onDelete = onDelete,
-                onOpenDetail = onOpenSentenceDetail
+                onOpenDetail = onEdit
             )
             MainPage.Trash -> TrashScreen(
                 entries = uiState.trash,
@@ -875,7 +1015,8 @@ private fun SuJianScreen(
                 onDataMigrationClick = { onNavigate(MainPage.DataMigrationGuide) },
                 onOfflinePrivacyClick = { onNavigate(MainPage.OfflinePrivacy) },
                 onSecurityClick = { onNavigate(MainPage.Security) },
-                onRemindersClick = { onNavigate(MainPage.Reminders) }
+                onRemindersClick = { onNavigate(MainPage.Reminders) },
+                onCarouselSettingsClick = { onNavigate(MainPage.CarouselSettings) }
             )
             MainPage.AccountSettings -> AccountSettingsScreen(
                 modifier = Modifier.padding(padding),
@@ -1005,22 +1146,88 @@ private fun SuJianScreen(
                 onFestivalEnabledChange = onFestivalReminderEnabledChange,
                 onBirthdayEnabledChange = onBirthdayReminderEnabledChange
             )
+            MainPage.Personalization -> PersonalizationScreen(
+                modifier = Modifier.padding(padding),
+                onBack = { onNavigate(MainPage.Mine) },
+                onThemeClick = { onNavigate(MainPage.ThemeSettings) },
+                onTemplateClick = { onNavigate(MainPage.TemplateSettings) },
+                onFontClick = { onNavigate(MainPage.FontSettings) },
+                onCarouselClick = { onNavigate(MainPage.CarouselSettings) }
+            )
+            MainPage.ThemeSettings -> ThemeSettingsScreen(
+                modifier = Modifier.padding(padding),
+                settings = uiState.personalizationSettings,
+                onBack = { onNavigate(MainPage.Personalization) },
+                onThemeSelect = onThemeSelect,
+                onSaturationChange = onThemeSaturationChange,
+                onTransparencyChange = onThemeTransparencyChange
+            )
+            MainPage.TemplateSettings -> TemplateSettingsScreen(
+                modifier = Modifier.padding(padding),
+                onBack = { onNavigate(MainPage.Personalization) }
+            )
+            MainPage.FontSettings -> FontSettingsScreen(
+                modifier = Modifier.padding(padding),
+                settings = uiState.personalizationSettings,
+                onBack = { onNavigate(MainPage.Personalization) },
+                onFontChange = onDetailFontChange
+            )
+            MainPage.CarouselSettings -> CarouselSettingsScreen(
+                modifier = Modifier.padding(padding),
+                entries = uiState.allEntries,
+                settings = uiState.homeCarouselSettings,
+                onBack = { onNavigate(MainPage.Personalization) },
+                onIntervalChange = onCarouselAutoIntervalChange,
+                onFavoriteClick = { onNavigate(MainPage.FavoriteCarouselSettings) },
+                onRecentClick = { onNavigate(MainPage.RecentCarouselSettings) },
+                onCustomClick = { onNavigate(MainPage.CustomCarouselSettings) }
+            )
+            MainPage.FavoriteCarouselSettings -> AutoCarouselDetailScreen(
+                modifier = Modifier.padding(padding),
+                title = "收藏卡片",
+                subtitle = "首页收藏句子轮播会自动展示最近收藏的句子。",
+                entries = uiState.allEntries.filter { it.isFavorite }.take(8),
+                onBack = { onNavigate(MainPage.CarouselSettings) }
+            )
+            MainPage.RecentCarouselSettings -> AutoCarouselDetailScreen(
+                modifier = Modifier.padding(padding),
+                title = "最近创建",
+                subtitle = "首页最近创建轮播固定展示最新发布的 8 条句子。",
+                entries = uiState.allEntries.sortedByDescending { it.createdAt }.take(8),
+                onBack = { onNavigate(MainPage.CarouselSettings) }
+            )
+            MainPage.CustomCarouselSettings -> CustomCarouselSettingsScreen(
+                modifier = Modifier.padding(padding),
+                entries = uiState.allEntries,
+                settings = uiState.homeCarouselSettings,
+                onBack = { onNavigate(MainPage.CarouselSettings) },
+                onEnabledChange = onCustomCarouselEnabledChange,
+                onTitleChange = onCustomCarouselTitleChange,
+                onSelectedIdsChange = onCustomCarouselSentenceIdsChange
+            )
         }
     }
+}
 }
 
 @Composable
 private fun HomeScreen(
     uiState: SuJianUiState,
     modifier: Modifier = Modifier,
-    onQueryChange: (String) -> Unit,
-    onSearchScopeChange: (SearchScope) -> Unit,
-    onToggleFavorites: () -> Unit,
     onEdit: (SentenceEntry) -> Unit,
     onToggleFavorite: (SentenceEntry) -> Unit,
     onDelete: (SentenceEntry) -> Unit,
-    onOpenDetail: (SentenceEntry) -> Unit
+    onOpenDetail: (SentenceEntry) -> Unit,
+    onOpenSearch: () -> Unit,
+    onConfigureCustomCarousel: () -> Unit
 ) {
+    val recentEntries = remember(uiState.allEntries) {
+        uiState.allEntries.sortedByDescending { it.createdAt }.take(8)
+    }
+    val customEntries = remember(uiState.allEntries, uiState.homeCarouselSettings) {
+        val byId = uiState.allEntries.associateBy { it.id }
+        uiState.homeCarouselSettings.customSentenceIds.mapNotNull(byId::get)
+    }
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
@@ -1040,38 +1247,39 @@ private fun HomeScreen(
         }
 
         item {
-            FavoriteCarousel(entries = uiState.allEntries.filter { it.isFavorite }.take(6))
+            HomeSearchBar(onClick = onOpenSearch)
         }
 
         item {
-            SearchAndFilters(
-                query = uiState.query,
-                searchScope = uiState.searchScope,
-                resultCount = uiState.entries.size,
-                favoritesOnly = uiState.favoritesOnly,
-                onQueryChange = onQueryChange,
-                onSearchScopeChange = onSearchScopeChange,
-                onToggleFavorites = onToggleFavorites
+            SentenceCarousel(
+                title = "收藏句子",
+                entries = uiState.allEntries.filter { it.isFavorite }.take(8),
+                emptyText = "收藏句子后，会在这里轮播展示",
+                intervalSeconds = uiState.homeCarouselSettings.autoIntervalSeconds,
+                onOpenDetail = onOpenDetail
             )
         }
 
-        if (uiState.entries.isEmpty()) {
+        item {
+            SentenceCarousel(
+                title = "最近创建",
+                entries = recentEntries,
+                emptyText = "新建句子后，会在这里展示最近 8 条",
+                intervalSeconds = uiState.homeCarouselSettings.autoIntervalSeconds,
+                onOpenDetail = onOpenDetail
+            )
+        }
+
+        if (uiState.homeCarouselSettings.customEnabled) {
             item {
-                EmptyState(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(180.dp),
-                    hasQuery = uiState.query.isNotBlank() || uiState.favoritesOnly
-                )
-            }
-        } else {
-            items(uiState.entries, key = { it.id }) { entry ->
-                SentenceCard(
-                    entry = entry,
-                    onEdit = { onEdit(entry) },
-                    onToggleFavorite = { onToggleFavorite(entry) },
-                    onDelete = { onDelete(entry) },
-                    onOpenDetail = { onOpenDetail(entry) }
+                SentenceCarousel(
+                    title = uiState.homeCarouselSettings.customTitle,
+                    entries = customEntries,
+                    emptyText = "去设置里选择要展示的句子卡片",
+                    actionText = "设置",
+                    onAction = onConfigureCustomCarousel,
+                    intervalSeconds = uiState.homeCarouselSettings.autoIntervalSeconds,
+                    onOpenDetail = onOpenDetail
                 )
             }
         }
@@ -1079,59 +1287,320 @@ private fun HomeScreen(
 }
 
 @Composable
-private fun FavoriteCarousel(entries: List<SentenceEntry>) {
-    SectionCard(title = "收藏句子卡片") {
-        if (entries.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(128.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = "收藏句子后，会在这里轮播展示",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodyMedium
+private fun HomeSearchBar(onClick: () -> Unit) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(54.dp)
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.surfaceVariant)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(Icons.Default.Search, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            Text(
+                "搜索句子、标签、来源和备注",
+                modifier = Modifier.weight(1f),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodyMedium
+            )
+            Text("筛选", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+        }
+    }
+}
+
+@Composable
+private fun SentenceCarousel(
+    title: String,
+    entries: List<SentenceEntry>,
+    emptyText: String,
+    actionText: String? = null,
+    onAction: (() -> Unit)? = null,
+    intervalSeconds: Int,
+    onOpenDetail: (SentenceEntry) -> Unit
+) {
+    var index by remember(entries.map { it.id }) { mutableStateOf(0) }
+    val current = entries.getOrNull(index.coerceAtMost((entries.size - 1).coerceAtLeast(0)))
+    LaunchedEffect(entries.map { it.id }, index, intervalSeconds) {
+        if (entries.size > 1) {
+            delay(intervalSeconds.coerceIn(3, 60) * 1000L)
+            index = if (index >= entries.lastIndex) 0 else index + 1
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(title, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            if (actionText != null && onAction != null) {
+                TextButton(onClick = onAction) { Text(actionText) }
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(232.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.82f))
+        ) {
+            if (current == null) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(emptyText, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            } else {
+                HomeCarouselCard(entry = current, modifier = Modifier.fillMaxSize().clickable { onOpenDetail(current) })
+                if (entries.size > 1) {
+                    IconButton(
+                        onClick = { index = if (index <= 0) entries.lastIndex else index - 1 },
+                        modifier = Modifier.align(Alignment.CenterStart)
+                    ) {
+                        Icon(Icons.Default.ChevronLeft, contentDescription = "上一张", tint = Color.White)
+                    }
+                    IconButton(
+                        onClick = { index = if (index >= entries.lastIndex) 0 else index + 1 },
+                        modifier = Modifier.align(Alignment.CenterEnd)
+                    ) {
+                        Icon(Icons.Default.ChevronRight, contentDescription = "下一张", tint = Color.White)
+                    }
+                }
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            val dotCount = entries.size.coerceAtLeast(1)
+            repeat(dotCount) { dot ->
+                Box(
+                    modifier = Modifier
+                        .padding(horizontal = 3.dp)
+                        .size(if (dot == index && entries.isNotEmpty()) 8.dp else 6.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(if (dot == index && entries.isNotEmpty()) Color.White else Color(0xFFB8B2AA))
                 )
             }
-        } else {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                items(entries, key = { it.id }) { entry ->
-                    Card(
-                        modifier = Modifier.width(260.dp),
-                        shape = RoundedCornerShape(8.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.background),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.surfaceVariant)
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    Icons.Default.Favorite,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.tertiary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("收藏", style = MaterialTheme.typography.labelMedium)
-                            }
-                            Text(
-                                text = entry.body,
-                                style = MaterialTheme.typography.bodyLarge,
-                                maxLines = 4,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = formatDate(entry.createdAt),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+        }
+    }
+}
+
+@Composable
+private fun HomeCarouselCard(entry: SentenceEntry, modifier: Modifier = Modifier) {
+    val sentenceFont = LocalSentenceFontFamily.current
+    Column(
+        modifier = modifier
+            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.9f))
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text(
+            text = entry.body,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            fontFamily = sentenceFont,
+            maxLines = 6,
+            overflow = TextOverflow.Ellipsis
+        )
+        SentenceCardMetaLine(entry = entry)
+        Text(
+            text = formatDate(entry.createdAt),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun SearchScreen(
+    uiState: SuJianUiState,
+    modifier: Modifier = Modifier,
+    onBack: () -> Unit,
+    onQueryChange: (String) -> Unit,
+    onSearchScopeChange: (SearchScope) -> Unit,
+    onSearchSortChange: (SearchSort) -> Unit,
+    onToggleFavorites: () -> Unit,
+    onRecordRecentSearch: () -> Unit,
+    onSaveSearchFilter: () -> Unit,
+    onApplySavedSearchFilter: (SavedSearchFilter) -> Unit,
+    onEdit: (SentenceEntry) -> Unit,
+    onToggleFavorite: (SentenceEntry) -> Unit,
+    onDelete: (SentenceEntry) -> Unit,
+    onOpenDetail: (SentenceEntry) -> Unit
+) {
+    BackHandler(onBack = onBack)
+    Scaffold(
+        modifier = modifier,
+        topBar = {
+            TopAppBar(
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.Default.ArrowBack, contentDescription = "返回")
                     }
+                },
+                title = { Text("搜索") },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
+            )
+        },
+        containerColor = MaterialTheme.colorScheme.background
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(horizontal = 16.dp),
+            contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            item {
+                SearchAndFilters(
+                    query = uiState.query,
+                    searchScope = uiState.searchScope,
+                    resultCount = uiState.entries.size,
+                    favoritesOnly = uiState.favoritesOnly,
+                    onQueryChange = onQueryChange,
+                    onSearchScopeChange = onSearchScopeChange,
+                    onToggleFavorites = onToggleFavorites
+                )
+            }
+            item {
+                SearchAssistSection(
+                    uiState = uiState,
+                    onQueryChange = onQueryChange,
+                    onSearchScopeChange = onSearchScopeChange,
+                    onSearchSortChange = onSearchSortChange,
+                    onRecordRecentSearch = onRecordRecentSearch,
+                    onSaveSearchFilter = onSaveSearchFilter,
+                    onApplySavedSearchFilter = onApplySavedSearchFilter
+                )
+            }
+            if (uiState.entries.isEmpty()) {
+                item {
+                    EmptyState(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(180.dp),
+                        hasQuery = uiState.query.isNotBlank() || uiState.favoritesOnly
+                    )
+                }
+            } else {
+                items(uiState.entries, key = { it.id }) { entry ->
+                    SentenceCard(
+                        entry = entry,
+                        onEdit = { onEdit(entry) },
+                        onToggleFavorite = { onToggleFavorite(entry) },
+                        onDelete = { onDelete(entry) },
+                        onOpenDetail = {
+                            onRecordRecentSearch()
+                            onOpenDetail(entry)
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SearchAssistSection(
+    uiState: SuJianUiState,
+    onQueryChange: (String) -> Unit,
+    onSearchScopeChange: (SearchScope) -> Unit,
+    onSearchSortChange: (SearchSort) -> Unit,
+    onRecordRecentSearch: () -> Unit,
+    onSaveSearchFilter: () -> Unit,
+    onApplySavedSearchFilter: (SavedSearchFilter) -> Unit
+) {
+    val popularTags = remember(uiState.allEntries) {
+        uiState.allEntries
+            .flatMap { parseTags(it.tags, it.tagCategories).map { tag -> tag.name } }
+            .groupingBy { it }
+            .eachCount()
+            .entries
+            .sortedByDescending { it.value }
+            .take(10)
+            .map { it.key }
+    }
+    var sortExpanded by remember { mutableStateOf(false) }
+
+    SectionCard(title = "搜索条件") {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (uiState.query.isNotBlank()) {
+                AssistChip(onClick = {}, label = { Text("关键词：${uiState.query}") })
+            }
+            AssistChip(onClick = {}, label = { Text("范围：${uiState.searchScope.label}") })
+            AssistChip(onClick = {}, label = { Text("排序：${uiState.searchSort.label}") })
+            if (uiState.favoritesOnly) {
+                AssistChip(onClick = {}, label = { Text("只看收藏") })
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box {
+                OutlinedButton(onClick = { sortExpanded = true }, shape = RoundedCornerShape(8.dp)) {
+                    Text(uiState.searchSort.label)
+                    Icon(Icons.Default.ExpandMore, contentDescription = null, modifier = Modifier.size(18.dp))
+                }
+                DropdownMenu(expanded = sortExpanded, onDismissRequest = { sortExpanded = false }) {
+                    SearchSort.entries.forEach { sort ->
+                        DropdownMenuItem(
+                            text = { Text(sort.label) },
+                            onClick = {
+                                onSearchSortChange(sort)
+                                sortExpanded = false
+                            }
+                        )
+                    }
+                }
+            }
+            OutlinedButton(onClick = onSaveSearchFilter, shape = RoundedCornerShape(8.dp)) {
+                Icon(Icons.Default.BookmarkBorder, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("保存筛选")
+            }
+        }
+        if (uiState.recentSearches.isNotEmpty()) {
+            Text("最近搜索", style = MaterialTheme.typography.titleSmall)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                uiState.recentSearches.forEach { item ->
+                    AssistChip(
+                        onClick = {
+                            onQueryChange(item)
+                            onSearchScopeChange(SearchScope.All)
+                            onRecordRecentSearch()
+                        },
+                        label = { Text(item) }
+                    )
+                }
+            }
+        }
+        if (popularTags.isNotEmpty()) {
+            Text("热门标签", style = MaterialTheme.typography.titleSmall)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                popularTags.forEach { tag ->
+                    FilterChip(
+                        selected = uiState.searchScope == SearchScope.Tags && uiState.query == tag,
+                        onClick = {
+                            onQueryChange(tag)
+                            onSearchScopeChange(SearchScope.Tags)
+                        },
+                        label = { Text(tag) }
+                    )
+                }
+            }
+        }
+        if (uiState.savedSearchFilters.isNotEmpty()) {
+            Text("已保存筛选", style = MaterialTheme.typography.titleSmall)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                uiState.savedSearchFilters.forEach { filter ->
+                    AssistChip(onClick = { onApplySavedSearchFilter(filter) }, label = { Text(filter.name) })
                 }
             }
         }
@@ -1196,8 +1665,22 @@ private fun ManagementActionButton(
         ) {
             icon()
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                Text(subtitle, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
             Icon(Icons.Default.ChevronRight, contentDescription = null, modifier = Modifier.size(18.dp))
         }
@@ -1244,8 +1727,15 @@ private fun SentenceStatisticsPanel(entries: List<SentenceEntry>) {
         ) {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Icon(Icons.Default.Category, contentDescription = null, modifier = Modifier.size(20.dp))
-                    Text("标签统计", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Icon(Icons.Default.Category, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Text(
+                        "标签统计",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
                 Text(
                     "共 $total 条｜已标 $tagged｜未标 $untagged",
@@ -1274,7 +1764,14 @@ private fun SentenceStatisticsPanel(entries: List<SentenceEntry>) {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Icon(Icons.Default.LibraryBooks, contentDescription = null, modifier = Modifier.size(20.dp))
-                    Text("来源统计", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(
+                        "来源统计",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
                 InteractiveDonutChart(items = sourceItems, modifier = Modifier.fillMaxWidth().height(150.dp))
                 SourceLegend(items = sourceItems)
@@ -1300,7 +1797,14 @@ private fun FlatTagStatCard(
             modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
             verticalArrangement = Arrangement.Center
         ) {
-            Text(title, style = MaterialTheme.typography.labelMedium, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                title,
+                style = MaterialTheme.typography.labelMedium,
+                color = color,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
             Text(value.toString(), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         }
     }
@@ -1734,12 +2238,51 @@ private fun ManagementListRow(
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = onView, modifier = Modifier.weight(1f), shape = RoundedCornerShape(8.dp)) { Text("查看") }
-                OutlinedButton(onClick = onEdit, modifier = Modifier.weight(1f), shape = RoundedCornerShape(8.dp)) { Text("编辑") }
-                OutlinedButton(onClick = onMerge, modifier = Modifier.weight(1f), shape = RoundedCornerShape(8.dp)) { Text("合并") }
-                TextButton(onClick = onDelete, modifier = Modifier.weight(1f)) { Text("删除") }
+                CompactManageButton(text = "查看", onClick = onView, modifier = Modifier.weight(1f))
+                CompactManageButton(text = "编辑", onClick = onEdit, modifier = Modifier.weight(1f))
+                CompactManageButton(text = "合并", onClick = onMerge, modifier = Modifier.weight(1f))
+                CompactManageButton(text = "删除", onClick = onDelete, modifier = Modifier.weight(1f), tonal = false)
             }
         }
+    }
+}
+
+@Composable
+private fun CompactManageButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    tonal: Boolean = true
+) {
+    val content: @Composable RowScope.() -> Unit = {
+        Text(
+            text,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Clip,
+            style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
+            textAlign = TextAlign.Center
+        )
+    }
+    val buttonModifier = modifier
+        .height(40.dp)
+        .defaultMinSize(minWidth = 1.dp, minHeight = 40.dp)
+    if (tonal) {
+        OutlinedButton(
+            onClick = onClick,
+            modifier = buttonModifier,
+            shape = RoundedCornerShape(8.dp),
+            contentPadding = PaddingValues(horizontal = 0.dp),
+            content = content
+        )
+    } else {
+        TextButton(
+            onClick = onClick,
+            modifier = buttonModifier,
+            shape = RoundedCornerShape(8.dp),
+            contentPadding = PaddingValues(horizontal = 0.dp),
+            content = content
+        )
     }
 }
 
@@ -2450,6 +2993,7 @@ private fun MineScreen(
     onUntaggedSentencesClick: () -> Unit,
     onTagSentencesClick: () -> Unit,
     onSourceSentencesClick: () -> Unit,
+    onPersonalizationClick: () -> Unit,
     onAboutClick: () -> Unit,
     onYearReportClick: () -> Unit
 ) {
@@ -2506,9 +3050,7 @@ private fun MineScreen(
 
         item {
             SectionCard(title = "功能") {
-                MenuRow(Icons.Default.Palette, "自定义主题", "预留主题编辑入口")
-                MenuRow(Icons.Default.BookmarkBorder, "模板", "预留句子模板管理入口")
-                MenuRow(Icons.Default.Shuffle, "随机回忆", "预留随机抽取旧句子入口")
+                MenuRow(Icons.Default.Palette, "个性化", "主题、模板、字体和轮播图", onClick = onPersonalizationClick)
                 MenuRow(Icons.Default.Inbox, "草稿箱", "未发布句子会在这里继续编辑", onClick = onDraftsClick)
                 MenuRow(Icons.Default.Delete, "垃圾桶", "已删除句子会保留 30 天", onClick = onTrashClick)
                 MenuRow(Icons.Default.Settings, "设置", "备份、路径和应用偏好入口", onClick = onSettingsClick)
@@ -3118,7 +3660,8 @@ private fun SettingsScreen(
     onDataMigrationClick: () -> Unit,
     onOfflinePrivacyClick: () -> Unit,
     onSecurityClick: () -> Unit,
-    onRemindersClick: () -> Unit
+    onRemindersClick: () -> Unit,
+    onCarouselSettingsClick: () -> Unit
 ) {
     Scaffold(
         modifier = modifier,
@@ -3241,6 +3784,499 @@ private fun ReminderToggleRow(
             )
         }
         Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PersonalizationScreen(
+    modifier: Modifier = Modifier,
+    onBack: () -> Unit,
+    onThemeClick: () -> Unit,
+    onTemplateClick: () -> Unit,
+    onFontClick: () -> Unit,
+    onCarouselClick: () -> Unit
+) {
+    SimpleTopScreen(title = "个性化", modifier = modifier, onBack = onBack) {
+        SectionCard(title = "外观与展示") {
+            MenuRow(Icons.Default.Palette, "自定义主题", "选择明亮的马卡龙色彩并微调参数", onClick = onThemeClick)
+            HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+            MenuRow(Icons.Default.BookmarkBorder, "模板", "预留句子模板管理入口", onClick = onTemplateClick)
+            HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+            MenuRow(Icons.Default.TextFields, "字体", "只影响句子详情页正文显示", onClick = onFontClick)
+            HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+            MenuRow(Icons.Default.PhotoLibrary, "轮播图", "首页轮播展示、自动切换时间和自定义卡片", onClick = onCarouselClick)
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ThemeSettingsScreen(
+    modifier: Modifier = Modifier,
+    settings: PersonalizationSettings,
+    onBack: () -> Unit,
+    onThemeSelect: (String) -> Unit,
+    onSaturationChange: (Float) -> Unit,
+    onTransparencyChange: (Float) -> Unit
+) {
+    var editingTheme by remember { mutableStateOf<ThemePreset?>(null) }
+    editingTheme?.let { theme ->
+        ThemeTuneDialog(
+            theme = theme,
+            settings = settings,
+            onDismiss = { editingTheme = null },
+            onSaturationChange = onSaturationChange,
+            onTransparencyChange = onTransparencyChange
+        )
+    }
+
+    Scaffold(
+        modifier = modifier,
+        topBar = {
+            TopAppBar(
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.Default.ArrowBack, contentDescription = "返回")
+                    }
+                },
+                title = { Text("自定义主题") },
+                actions = { Spacer(modifier = Modifier.width(120.dp)) },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
+            )
+        },
+        containerColor = MaterialTheme.colorScheme.background
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(horizontal = 16.dp),
+            contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            item {
+                SectionCard(title = "启用") {
+                    Text(
+                        "当前主题会影响应用主色、背景和浅色卡片层次。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            item {
+                SectionCard(title = "预置主题") {
+                    themePresets.forEach { theme ->
+                        ThemePresetRow(
+                            theme = theme,
+                            settings = settings,
+                            selected = settings.selectedThemeId == theme.id,
+                            onSelect = { onThemeSelect(theme.id) },
+                            onTune = { editingTheme = theme }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThemePresetRow(
+    theme: ThemePreset,
+    settings: PersonalizationSettings,
+    selected: Boolean,
+    onSelect: () -> Unit,
+    onTune: () -> Unit
+) {
+    val adjusted = theme.color.adjustSaturation(settings.themeSaturation)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onSelect)
+            .padding(vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(RoundedCornerShape(17.dp))
+                .background(adjusted.copy(alpha = (1f - settings.themeTransparency).coerceIn(0.4f, 1f)))
+        )
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(theme.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(theme.hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (selected) {
+            Icon(Icons.Default.Check, contentDescription = "已选择", tint = Color.Gray)
+        } else {
+            Spacer(modifier = Modifier.size(24.dp))
+        }
+        IconButton(onClick = onTune) {
+            Icon(Icons.Default.MoreVert, contentDescription = "调整主题")
+        }
+    }
+}
+
+@Composable
+private fun ThemeTuneDialog(
+    theme: ThemePreset,
+    settings: PersonalizationSettings,
+    onDismiss: () -> Unit,
+    onSaturationChange: (Float) -> Unit,
+    onTransparencyChange: (Float) -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(theme.name) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                Text("调整这套主题的色彩表现。", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("饱和度 ${"%.0f".format(settings.themeSaturation * 100)}%")
+                    Slider(
+                        value = settings.themeSaturation,
+                        onValueChange = onSaturationChange,
+                        valueRange = 0.4f..1.6f
+                    )
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("透明度 ${"%.0f".format(settings.themeTransparency * 100)}%")
+                    Slider(
+                        value = settings.themeTransparency,
+                        onValueChange = onTransparencyChange,
+                        valueRange = 0f..0.6f
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("完成")
+            }
+        }
+    )
+}
+
+@Composable
+private fun TemplateSettingsScreen(
+    modifier: Modifier = Modifier,
+    onBack: () -> Unit
+) {
+    SimpleTopScreen(title = "模板", modifier = modifier, onBack = onBack) {
+        SectionCard(title = "句子模板") {
+            Text("模板管理入口已迁移到个性化页，具体模板编辑能力后续继续完善。", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun FontSettingsScreen(
+    modifier: Modifier = Modifier,
+    settings: PersonalizationSettings,
+    onBack: () -> Unit,
+    onFontChange: (String) -> Unit
+) {
+    SimpleTopScreen(title = "字体", modifier = modifier, onBack = onBack) {
+        SectionCard(title = "句子字体") {
+            detailFontOptions.forEach { option ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onFontChange(option.id) }
+                        .padding(vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(option.name, style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            if (option.id == "default") "使用应用原本的默认字体" else option.preview,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (settings.detailFontId == option.id) {
+                        Icon(Icons.Default.Check, contentDescription = "已选择", tint = Color.Gray)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(28.dp))
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun CarouselSettingsScreen(
+    modifier: Modifier = Modifier,
+    entries: List<SentenceEntry>,
+    settings: HomeCarouselSettings,
+    onBack: () -> Unit,
+    onIntervalChange: (Int) -> Unit,
+    onFavoriteClick: () -> Unit,
+    onRecentClick: () -> Unit,
+    onCustomClick: () -> Unit
+) {
+    val favoriteCount = entries.count { it.isFavorite }.coerceAtMost(8)
+    val recentCount = entries.size.coerceAtMost(8)
+    val customCount = settings.customSentenceIds.size
+    SimpleTopScreen(title = "轮播图", modifier = modifier, onBack = onBack) {
+        SectionCard(title = "自动切换") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("切换时间", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                OutlinedButton(
+                    onClick = { onIntervalChange(settings.autoIntervalSeconds - 1) },
+                    enabled = settings.autoIntervalSeconds > 3,
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Text("-")
+                }
+                Text("${settings.autoIntervalSeconds} 秒", style = MaterialTheme.typography.titleSmall)
+                OutlinedButton(
+                    onClick = { onIntervalChange(settings.autoIntervalSeconds + 1) },
+                    enabled = settings.autoIntervalSeconds < 60,
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Text("+")
+                }
+            }
+            Text(
+                "可设置范围：3 到 60 秒，默认 5 秒。三组首页轮播共用这个切换时间。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        SectionCard(title = "展示区") {
+            MenuRow(Icons.Default.Favorite, "收藏卡片", "当前展示 $favoriteCount 条收藏句子", onClick = onFavoriteClick)
+            HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+            MenuRow(Icons.Default.CalendarToday, "最近创建", "固定展示最近 $recentCount 条句子", onClick = onRecentClick)
+            HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+            MenuRow(
+                Icons.Default.PhotoLibrary,
+                settings.customTitle,
+                if (settings.customEnabled) "已开启，当前选择 $customCount 条" else "未开启，点击进入设置",
+                onClick = onCustomClick
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun AutoCarouselDetailScreen(
+    modifier: Modifier = Modifier,
+    title: String,
+    subtitle: String,
+    entries: List<SentenceEntry>,
+    onBack: () -> Unit
+) {
+    Scaffold(
+        modifier = modifier,
+        topBar = {
+            TopAppBar(
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.Default.ArrowBack, contentDescription = "返回")
+                    }
+                },
+                title = { Text(title) },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
+            )
+        },
+        containerColor = MaterialTheme.colorScheme.background
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(horizontal = 16.dp),
+            contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            item {
+                SectionCard(title = "已选顺序") {
+                    Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (entries.isEmpty()) {
+                        Text("暂无可展示句子", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    } else {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            entries.forEachIndexed { index, entry ->
+                                AssistChip(onClick = {}, label = { Text("${index + 1}. ${entry.body.take(10)}") })
+                            }
+                        }
+                    }
+                }
+            }
+            items(entries, key = { it.id }) { entry ->
+                CarouselSentenceSelectRow(entry = entry, selected = true, onSelectedChange = null)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun CustomCarouselSettingsScreen(
+    modifier: Modifier = Modifier,
+    entries: List<SentenceEntry>,
+    settings: HomeCarouselSettings,
+    onBack: () -> Unit,
+    onEnabledChange: (Boolean) -> Unit,
+    onTitleChange: (String) -> Unit,
+    onSelectedIdsChange: (List<Long>) -> Unit
+) {
+    val selectedIds = settings.customSentenceIds
+    Scaffold(
+        modifier = modifier,
+        topBar = {
+            TopAppBar(
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.Default.ArrowBack, contentDescription = "返回")
+                    }
+                },
+                title = { Text("自定义轮播") },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
+            )
+        },
+        containerColor = MaterialTheme.colorScheme.background
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(horizontal = 16.dp),
+            contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            item {
+                SectionCard(title = "显示设置") {
+                    ReminderToggleRow(
+                        title = "启用首页自定义轮播",
+                        subtitle = "开启后首页最下方显示你挑选的句子",
+                        checked = settings.customEnabled,
+                        onCheckedChange = onEnabledChange
+                    )
+                    Text(
+                        "已选择 ${selectedIds.size} 条。勾选顺序就是首页展示顺序，最多建议 12 条。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            if (settings.customEnabled) {
+                item {
+                    SectionCard(title = "名称") {
+                        OutlinedTextField(
+                            value = settings.customTitle,
+                            onValueChange = onTitleChange,
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            label = { Text("首页展示名称") },
+                            shape = RoundedCornerShape(8.dp)
+                        )
+                    }
+                }
+                if (selectedIds.isNotEmpty()) {
+                    item {
+                        SectionCard(title = "已选顺序") {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                selectedIds.forEachIndexed { index, id ->
+                                    val entry = entries.firstOrNull { it.id == id }
+                                    AssistChip(
+                                        onClick = {},
+                                        label = { Text("${index + 1}. ${entry?.body?.take(8) ?: "已删除"}") }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                items(entries.sortedByDescending { it.createdAt }, key = { it.id }) { entry ->
+                    val selected = entry.id in selectedIds
+                    CarouselSentenceSelectRow(
+                        entry = entry,
+                        selected = selected,
+                        onSelectedChange = { checked ->
+                            val updated = if (checked) (selectedIds + entry.id).distinct() else selectedIds - entry.id
+                            onSelectedIdsChange(updated)
+                        },
+                        onRowClick = {
+                            val updated = if (selected) selectedIds - entry.id else (selectedIds + entry.id).distinct()
+                            onSelectedIdsChange(updated)
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CarouselSentenceSelectRow(
+    entry: SentenceEntry,
+    selected: Boolean,
+    onSelectedChange: ((Boolean) -> Unit)?,
+    onRowClick: (() -> Unit)? = null
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(8.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.surfaceVariant)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(if (onRowClick != null) Modifier.clickable(onClick = onRowClick) else Modifier)
+                .padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Checkbox(
+                checked = selected,
+                onCheckedChange = onSelectedChange
+            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(entry.body, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+                SentenceCardMetaLine(entry = entry)
+                Text(
+                    formatDate(entry.createdAt),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
     }
 }
 
@@ -3466,6 +4502,7 @@ private fun hashPrivatePassword(password: String): String {
 @Composable
 private fun SentenceDetailScreen(
     entry: SentenceEntry,
+    settings: PersonalizationSettings,
     modifier: Modifier = Modifier,
     onBack: () -> Unit,
     onEdit: () -> Unit,
@@ -3473,6 +4510,13 @@ private fun SentenceDetailScreen(
     onToggleFavorite: () -> Unit
 ) {
     val context = LocalContext.current
+    val detailHeight = remember(entry.body, entry.imageUri) {
+        val textLines = (entry.body.length / 18) + 1
+        val textHeight = textLines.coerceAtLeast(1) * 30 + 124
+        val imageHeight = if (entry.imageUri.isNotBlank()) 180 else 0
+        (textHeight + imageHeight + 120).coerceAtLeast(320).dp
+    }
+    val capHeight = 84.dp
     Scaffold(
         modifier = modifier,
         topBar = {
@@ -3526,21 +4570,41 @@ private fun SentenceDetailScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .aspectRatio(9f / 16f)
+                        .height(detailHeight)
                         .clip(RoundedCornerShape(8.dp))
                         .background(MaterialTheme.colorScheme.surface)
                 ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.sujian_reading_template_1),
-                        contentDescription = null,
-                        modifier = Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Fit
-                    )
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        Image(
+                            painter = painterResource(id = R.drawable.reading_template_top),
+                            contentDescription = null,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(capHeight),
+                            contentScale = ContentScale.FillBounds
+                        )
+                        Image(
+                            painter = painterResource(id = R.drawable.reading_template_middle),
+                            contentDescription = null,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
+                            contentScale = ContentScale.FillBounds
+                        )
+                        Image(
+                            painter = painterResource(id = R.drawable.reading_template_bottom),
+                            contentDescription = null,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(capHeight),
+                            contentScale = ContentScale.FillBounds
+                        )
+                    }
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(horizontal = 28.dp, vertical = 54.dp)
-                            .verticalScroll(rememberScrollState()),
+                            .padding(bottom = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(18.dp)
                     ) {
                         if (entry.imageUri.isNotBlank()) {
@@ -3556,7 +4620,8 @@ private fun SentenceDetailScreen(
                         Text(
                             text = entry.body,
                             modifier = Modifier.padding(start = entry.textIndent.dp),
-                            style = entryTextStyle(entry).merge(TextStyle(lineHeight = 30.sp)),
+                            style = entryTextStyle(entry)
+                                .merge(TextStyle(lineHeight = 30.sp, fontFamily = LocalSentenceFontFamily.current)),
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
@@ -3735,6 +4800,7 @@ private fun TrashEntryCard(
     onSelectedChange: (Boolean) -> Unit,
     onDelete: () -> Unit
 ) {
+    val sentenceFont = LocalSentenceFontFamily.current
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(8.dp),
@@ -3748,7 +4814,12 @@ private fun TrashEntryCard(
         ) {
             Checkbox(checked = selected, onCheckedChange = onSelectedChange)
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(entry.body, style = entryTextStyle(entry), maxLines = 5, overflow = TextOverflow.Ellipsis)
+                Text(
+                    entry.body,
+                    style = entryTextStyle(entry).merge(TextStyle(fontFamily = sentenceFont)),
+                    maxLines = 5,
+                    overflow = TextOverflow.Ellipsis
+                )
                 Text(
                     "删除时间：${formatDate(entry.deletedAt.takeIf { it > 0L } ?: entry.updatedAt)}",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -5349,6 +6420,7 @@ private fun PublishScreen(
     var tagDialogOpen by remember { mutableStateOf(false) }
     var sourceDialogOpen by remember { mutableStateOf(false) }
     var albumDialogOpen by remember { mutableStateOf(false) }
+    val canSaveDraft = state.editing?.isDraft != false
     val context = LocalContext.current
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         uri ?: return@rememberLauncherForActivityResult
@@ -5368,8 +6440,10 @@ private fun PublishScreen(
                 },
                 title = { Text(if (state.editing == null) "发布句子" else "编辑句子") },
                 actions = {
-                    TextButton(onClick = onSaveDraft, enabled = state.body.isNotBlank()) {
-                        Text("存草稿")
+                    if (canSaveDraft) {
+                        TextButton(onClick = onSaveDraft, enabled = state.body.isNotBlank()) {
+                            Text("存草稿")
+                        }
                     }
                     Button(onClick = onPublish, enabled = state.canSave) {
                         Text(if (state.editing == null) "发布" else "保存")
@@ -6084,6 +7158,7 @@ private fun SentenceCard(
     onDelete: () -> Unit,
     onOpenDetail: () -> Unit
 ) {
+    val sentenceFont = LocalSentenceFontFamily.current
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -6115,7 +7190,7 @@ private fun SentenceCard(
                     modifier = Modifier
                         .weight(1f)
                         .padding(start = entry.textIndent.dp),
-                    style = entryTextStyle(entry),
+                    style = entryTextStyle(entry).merge(TextStyle(fontFamily = sentenceFont)),
                     maxLines = 8,
                     overflow = TextOverflow.Ellipsis
                 )

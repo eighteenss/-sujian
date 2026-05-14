@@ -5,9 +5,13 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.sujian.app.data.AlbumEntry
 import com.sujian.app.data.AlbumSentenceCrossRef
+import com.sujian.app.data.HomeCarouselSettings
+import com.sujian.app.data.PersonalizationSettings
 import com.sujian.app.data.SentenceEntry
 import com.sujian.app.data.SentenceRepository
 import com.sujian.app.data.ReminderSettings
+import com.sujian.app.data.SavedSearchFilter
+import com.sujian.app.data.SearchPreferences
 import com.sujian.app.data.UserProfile
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -32,6 +36,14 @@ enum class SearchScope(val label: String) {
     Note("备注"),
     Untagged("无标签"),
     NoSource("无来源")
+}
+
+enum class SearchSort(val label: String) {
+    Newest("最新创建"),
+    Oldest("最早创建"),
+    Updated("最近修改"),
+    Longest("字数最多"),
+    Shortest("字数最少")
 }
 
 data class TagItem(
@@ -112,7 +124,12 @@ data class SuJianUiState(
     val entries: List<SentenceEntry> = emptyList(),
     val query: String = "",
     val searchScope: SearchScope = SearchScope.All,
+    val searchSort: SearchSort = SearchSort.Newest,
     val favoritesOnly: Boolean = false,
+    val recentSearches: List<String> = emptyList(),
+    val savedSearchFilters: List<SavedSearchFilter> = emptyList(),
+    val homeCarouselSettings: HomeCarouselSettings = HomeCarouselSettings(),
+    val personalizationSettings: PersonalizationSettings = PersonalizationSettings(),
     val editor: EditorState? = null,
     val autoDraftPrompt: AutoDraftPrompt? = null,
     val tagOptions: List<TagItem> = defaultTagOptions,
@@ -150,6 +167,19 @@ private data class StoredEntries(
     val albumRefs: List<AlbumSentenceCrossRef>
 )
 
+private data class SearchQueryState(
+    val query: String,
+    val scope: SearchScope,
+    val sort: SearchSort,
+    val favoritesOnly: Boolean
+)
+
+private data class DisplayPrefsState(
+    val searchPreferences: SearchPreferences,
+    val homeCarouselSettings: HomeCarouselSettings,
+    val personalizationSettings: PersonalizationSettings
+)
+
 private data class RuntimePrefsState(
     val backupPath: String,
     val backupReminder: BackupReminderState,
@@ -157,8 +187,23 @@ private data class RuntimePrefsState(
     val reminderPopup: ReminderPopupState?,
     val profile: UserProfile,
     val initialSetupComplete: Boolean,
+    val searchPreferences: SearchPreferences,
+    val homeCarouselSettings: HomeCarouselSettings,
+    val personalizationSettings: PersonalizationSettings,
     val backupStatus: BackupStatus?,
     val importStatus: ImportStatus?
+)
+
+private data class AppPrefsState(
+    val backupPath: String,
+    val backupReminder: BackupReminderState,
+    val reminderSettings: ReminderSettings,
+    val reminderPopup: ReminderPopupState?,
+    val profile: UserProfile,
+    val initialSetupComplete: Boolean,
+    val searchPreferences: SearchPreferences,
+    val homeCarouselSettings: HomeCarouselSettings,
+    val personalizationSettings: PersonalizationSettings
 )
 
 private data class ReminderRuntimeState(
@@ -179,6 +224,7 @@ private data class ProfileSetupState(
 class SuJianViewModel(private val repository: SentenceRepository) : ViewModel() {
     private val query = MutableStateFlow("")
     private val searchScope = MutableStateFlow(SearchScope.All)
+    private val searchSort = MutableStateFlow(SearchSort.Newest)
     private val favoritesOnly = MutableStateFlow(false)
     private val editor = MutableStateFlow<EditorState?>(null)
     private val backupPath = MutableStateFlow(repository.getBackupPath())
@@ -193,6 +239,9 @@ class SuJianViewModel(private val repository: SentenceRepository) : ViewModel() 
     private val profile = MutableStateFlow(repository.getProfile())
     private val initialSetupComplete = MutableStateFlow(repository.isInitialSetupComplete())
     private val reminderSettings = MutableStateFlow(repository.getReminderSettings())
+    private val searchPreferences = MutableStateFlow(repository.getSearchPreferences())
+    private val homeCarouselSettings = MutableStateFlow(repository.getHomeCarouselSettings())
+    private val personalizationSettings = MutableStateFlow(repository.getPersonalizationSettings())
     private val reminderQueue = MutableStateFlow<List<ReminderPopupState>>(emptyList())
     private val backupStatus = MutableStateFlow<BackupStatus?>(null)
     private val importStatus = MutableStateFlow<ImportStatus?>(null)
@@ -216,31 +265,41 @@ class SuJianViewModel(private val repository: SentenceRepository) : ViewModel() 
         StoredEntries(entries = entries, drafts = drafts, trash = trash, albums = albums, albumRefs = albumRefs)
     }
 
-    private val contentState = combine(
-        storedEntries,
+    private val searchQueryState = combine(
         query,
         searchScope,
-        favoritesOnly,
+        searchSort,
+        favoritesOnly
+    ) { search, scope, sort, onlyFavorites ->
+        SearchQueryState(search, scope, sort, onlyFavorites)
+    }
+
+    private val contentState = combine(
+        storedEntries,
+        searchQueryState,
         editor
-    ) { stored, search, scope, onlyFavorites, editorState ->
+    ) { stored, searchState, editorState ->
         val filtered = stored.entries.filter { entry ->
-            val matchesFavorite = !onlyFavorites || entry.isFavorite
-            val matchesQuery = if (scope in listOf(SearchScope.Untagged, SearchScope.NoSource)) {
-                entry.matchesSearch(search, scope)
+            val matchesFavorite = !searchState.favoritesOnly || entry.isFavorite
+            val matchesQuery = if (searchState.scope in listOf(SearchScope.Untagged, SearchScope.NoSource)) {
+                entry.matchesSearch(searchState.query, searchState.scope)
             } else {
-                search.isBlank() || entry.matchesSearch(search, scope)
+                searchState.query.isBlank() || entry.matchesSearch(searchState.query, searchState.scope)
             }
             matchesFavorite && matchesQuery
         }
+
+        val sorted = filtered.sortedForSearch(searchState.sort)
 
         SuJianUiState(
             allEntries = stored.entries,
             drafts = stored.drafts,
             trash = stored.trash,
-            entries = filtered,
-            query = search,
-            searchScope = scope,
-            favoritesOnly = onlyFavorites,
+            entries = sorted,
+            query = searchState.query,
+            searchScope = searchState.scope,
+            searchSort = searchState.sort,
+            favoritesOnly = searchState.favoritesOnly,
             editor = editorState,
             tagOptions = stored.entries.extractTagOptions(),
             sourceOptions = stored.entries.extractSourceOptions(),
@@ -287,20 +346,48 @@ class SuJianViewModel(private val repository: SentenceRepository) : ViewModel() 
         ProfileSetupState(profileState, setupComplete)
     }
 
-    private val runtimePrefsState = combine(
+    private val displayPrefsState = combine(
+        searchPreferences,
+        homeCarouselSettings,
+        personalizationSettings
+    ) { searches, carousel, personalization ->
+        DisplayPrefsState(searches, carousel, personalization)
+    }
+
+    private val appPrefsState = combine(
         backupPath,
         backupReminder,
         reminderRuntimeState,
         profileSetupState,
-        operationStatusState
-    ) { path, reminder, reminders, profileSetup, operation ->
-        RuntimePrefsState(
+        displayPrefsState
+    ) { path, reminder, reminders, profileSetup, display ->
+        AppPrefsState(
             backupPath = path,
             backupReminder = reminder,
             reminderSettings = reminders.settings,
             reminderPopup = reminders.popup,
             profile = profileSetup.profile,
             initialSetupComplete = profileSetup.initialSetupComplete,
+            searchPreferences = display.searchPreferences,
+            homeCarouselSettings = display.homeCarouselSettings,
+            personalizationSettings = display.personalizationSettings
+        )
+    }
+
+    private val runtimePrefsState = combine(
+        appPrefsState,
+        operationStatusState
+    ) { prefs, operation ->
+        RuntimePrefsState(
+            backupPath = prefs.backupPath,
+            backupReminder = prefs.backupReminder,
+            reminderSettings = prefs.reminderSettings,
+            reminderPopup = prefs.reminderPopup,
+            profile = prefs.profile,
+            initialSetupComplete = prefs.initialSetupComplete,
+            searchPreferences = prefs.searchPreferences,
+            homeCarouselSettings = prefs.homeCarouselSettings,
+            personalizationSettings = prefs.personalizationSettings,
             backupStatus = operation.backupStatus,
             importStatus = operation.importStatus
         )
@@ -317,6 +404,10 @@ class SuJianViewModel(private val repository: SentenceRepository) : ViewModel() 
             reminderPopup = runtime.reminderPopup,
             profile = runtime.profile,
             initialSetupComplete = runtime.initialSetupComplete,
+            recentSearches = runtime.searchPreferences.recentSearches,
+            savedSearchFilters = runtime.searchPreferences.savedFilters,
+            homeCarouselSettings = runtime.homeCarouselSettings,
+            personalizationSettings = runtime.personalizationSettings,
             backupStatus = runtime.backupStatus,
             importStatus = runtime.importStatus
         )
@@ -328,6 +419,74 @@ class SuJianViewModel(private val repository: SentenceRepository) : ViewModel() 
 
     fun setSearchScope(value: SearchScope) {
         searchScope.value = value
+    }
+
+    fun setSearchSort(value: SearchSort) {
+        searchSort.value = value
+    }
+
+    fun recordRecentSearch(value: String = query.value) {
+        repository.addRecentSearch(value)
+        searchPreferences.value = repository.getSearchPreferences()
+    }
+
+    fun saveCurrentSearchFilter() {
+        val filter = SavedSearchFilter(
+            name = "筛选 ${SimpleDateFormat("M月d日 HH:mm", Locale.CHINA).format(Date())}",
+            query = query.value,
+            scope = searchScope.value.name,
+            favoritesOnly = favoritesOnly.value,
+            sort = searchSort.value.name
+        )
+        repository.saveSearchFilter(filter)
+        searchPreferences.value = repository.getSearchPreferences()
+    }
+
+    fun applySavedSearchFilter(filter: SavedSearchFilter) {
+        query.value = filter.query
+        searchScope.value = SearchScope.entries.firstOrNull { it.name == filter.scope } ?: SearchScope.All
+        searchSort.value = SearchSort.entries.firstOrNull { it.name == filter.sort } ?: SearchSort.Newest
+        favoritesOnly.value = filter.favoritesOnly
+    }
+
+    fun setCustomCarouselEnabled(enabled: Boolean) {
+        repository.setCustomCarouselEnabled(enabled)
+        homeCarouselSettings.value = repository.getHomeCarouselSettings()
+    }
+
+    fun setCustomCarouselSentenceIds(ids: List<Long>) {
+        repository.setCustomCarouselSentenceIds(ids)
+        homeCarouselSettings.value = repository.getHomeCarouselSettings()
+    }
+
+    fun setCustomCarouselTitle(title: String) {
+        repository.setCustomCarouselTitle(title)
+        homeCarouselSettings.value = repository.getHomeCarouselSettings()
+    }
+
+    fun setCarouselAutoIntervalSeconds(seconds: Int) {
+        repository.setCarouselAutoIntervalSeconds(seconds)
+        homeCarouselSettings.value = repository.getHomeCarouselSettings()
+    }
+
+    fun setDetailFontId(fontId: String) {
+        repository.setDetailFontId(fontId)
+        personalizationSettings.value = repository.getPersonalizationSettings()
+    }
+
+    fun setSelectedThemeId(themeId: String) {
+        repository.setSelectedThemeId(themeId)
+        personalizationSettings.value = repository.getPersonalizationSettings()
+    }
+
+    fun setThemeSaturation(value: Float) {
+        repository.setThemeSaturation(value)
+        personalizationSettings.value = repository.getPersonalizationSettings()
+    }
+
+    fun setThemeTransparency(value: Float) {
+        repository.setThemeTransparency(value)
+        personalizationSettings.value = repository.getPersonalizationSettings()
     }
 
     fun filterByTagCategory(category: String) {
@@ -398,8 +557,21 @@ class SuJianViewModel(private val repository: SentenceRepository) : ViewModel() 
     fun requestExitEditor() {
         if (autoDraftPrompt.value != null) return
         val current = editor.value ?: return
+        val editingEntry = current.editing
+        if (editingEntry != null && !editingEntry.isDraft) {
+            editor.value = null
+            return
+        }
         if (!current.canSave) {
             editor.value = null
+            return
+        }
+        if (editingEntry?.isDraft == true) {
+            viewModelScope.launch {
+                saveDraftInternal(current, isAutoDraft = false)
+                autoDraftPrompt.value = null
+                editor.value = null
+            }
             return
         }
 
@@ -464,6 +636,7 @@ class SuJianViewModel(private val repository: SentenceRepository) : ViewModel() 
     fun saveDraft() {
         val current = editor.value ?: return
         if (!current.canSave) return
+        if (current.editing?.isDraft == false) return
 
         viewModelScope.launch {
             saveDraftInternal(current, isAutoDraft = false)
@@ -1125,6 +1298,16 @@ private fun SentenceEntry.matchesSearch(search: String, scope: SearchScope): Boo
         SearchScope.Note -> note.hasSearch()
         SearchScope.Untagged -> splitTags(tags).isEmpty()
         SearchScope.NoSource -> source.isBlank()
+    }
+}
+
+private fun List<SentenceEntry>.sortedForSearch(sort: SearchSort): List<SentenceEntry> {
+    return when (sort) {
+        SearchSort.Newest -> sortedByDescending { it.createdAt }
+        SearchSort.Oldest -> sortedBy { it.createdAt }
+        SearchSort.Updated -> sortedByDescending { it.updatedAt }
+        SearchSort.Longest -> sortedByDescending { it.body.length }
+        SearchSort.Shortest -> sortedBy { it.body.length }
     }
 }
 

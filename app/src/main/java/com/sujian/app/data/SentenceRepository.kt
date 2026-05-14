@@ -29,6 +29,7 @@ class SentenceRepository(
     private val prefs = context.getSharedPreferences("sujian_backup", Context.MODE_PRIVATE)
     private val profilePrefs = context.getSharedPreferences("sujian_profile", Context.MODE_PRIVATE)
     private val reminderPrefs = context.getSharedPreferences("sujian_reminders", Context.MODE_PRIVATE)
+    private val displayPrefs = context.getSharedPreferences("sujian_display", Context.MODE_PRIVATE)
 
     val defaultBackupPath: String
         get() = File(
@@ -89,6 +90,124 @@ class SentenceRepository(
 
     fun markInitialSetupComplete() {
         profilePrefs.edit().putBoolean("initial_setup_complete", true).apply()
+    }
+
+    fun getHomeCarouselSettings(): HomeCarouselSettings {
+        val ids = displayPrefs.getString("custom_carousel_ids", null)
+            .orEmpty()
+            .split(",")
+            .mapNotNull { it.toLongOrNull() }
+        return HomeCarouselSettings(
+            customEnabled = displayPrefs.getBoolean("custom_carousel_enabled", false),
+            customTitle = displayPrefs.getString("custom_carousel_title", null).orEmpty().ifBlank { "我的轮播" },
+            autoIntervalSeconds = displayPrefs.getInt("carousel_auto_interval_seconds", 5).coerceIn(3, 60),
+            customSentenceIds = ids
+        )
+    }
+
+    fun setCustomCarouselEnabled(enabled: Boolean) {
+        displayPrefs.edit().putBoolean("custom_carousel_enabled", enabled).apply()
+    }
+
+    fun setCustomCarouselSentenceIds(ids: List<Long>) {
+        displayPrefs.edit()
+            .putString("custom_carousel_ids", ids.distinct().joinToString(","))
+            .apply()
+    }
+
+    fun setCustomCarouselTitle(title: String) {
+        displayPrefs.edit()
+            .putString("custom_carousel_title", title.trim().ifBlank { "我的轮播" })
+            .apply()
+    }
+
+    fun setCarouselAutoIntervalSeconds(seconds: Int) {
+        displayPrefs.edit()
+            .putInt("carousel_auto_interval_seconds", seconds.coerceIn(3, 60))
+            .apply()
+    }
+
+    fun getPersonalizationSettings(): PersonalizationSettings {
+        return PersonalizationSettings(
+            detailFontId = displayPrefs.getString("detail_font_id", null).orEmpty().ifBlank { "wenkai" },
+            selectedThemeId = displayPrefs.getString("selected_theme_id", null).orEmpty().ifBlank { "mint" },
+            themeSaturation = displayPrefs.getFloat("theme_saturation", 1f).coerceIn(0.4f, 1.6f),
+            themeTransparency = displayPrefs.getFloat("theme_transparency", 0.18f).coerceIn(0f, 0.6f)
+        )
+    }
+
+    fun setDetailFontId(fontId: String) {
+        displayPrefs.edit().putString("detail_font_id", fontId.ifBlank { "wenkai" }).apply()
+    }
+
+    fun setSelectedThemeId(themeId: String) {
+        displayPrefs.edit().putString("selected_theme_id", themeId.ifBlank { "mint" }).apply()
+    }
+
+    fun setThemeSaturation(value: Float) {
+        displayPrefs.edit().putFloat("theme_saturation", value.coerceIn(0.4f, 1.6f)).apply()
+    }
+
+    fun setThemeTransparency(value: Float) {
+        displayPrefs.edit().putFloat("theme_transparency", value.coerceIn(0f, 0.6f)).apply()
+    }
+
+    fun getSearchPreferences(): SearchPreferences {
+        return SearchPreferences(
+            recentSearches = displayPrefs.getString("recent_searches", null)
+                .orEmpty()
+                .split("\n")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .take(8),
+            savedFilters = displayPrefs.getString("saved_search_filters", null)
+                .orEmpty()
+                .takeIf { it.isNotBlank() }
+                ?.let { raw ->
+                    runCatching {
+                        val array = JSONArray(raw)
+                        List(array.length()) { index ->
+                            val item = array.getJSONObject(index)
+                            SavedSearchFilter(
+                                name = item.optString("name"),
+                                query = item.optString("query"),
+                                scope = item.optString("scope"),
+                                favoritesOnly = item.optBoolean("favoritesOnly", false),
+                                sort = item.optString("sort")
+                            )
+                        }.filter { it.name.isNotBlank() }
+                    }.getOrDefault(emptyList())
+                }
+                .orEmpty()
+        )
+    }
+
+    fun addRecentSearch(query: String) {
+        val normalized = query.trim()
+        if (normalized.isBlank()) return
+        val current = getSearchPreferences().recentSearches
+        displayPrefs.edit()
+            .putString("recent_searches", (listOf(normalized) + current).distinct().take(8).joinToString("\n"))
+            .apply()
+    }
+
+    fun saveSearchFilter(filter: SavedSearchFilter) {
+        val cleaned = filter.copy(name = filter.name.trim(), query = filter.query.trim())
+        if (cleaned.name.isBlank()) return
+        val current = getSearchPreferences().savedFilters.filterNot { it.name == cleaned.name }
+        val array = JSONArray()
+        (listOf(cleaned) + current).take(8).forEach { item ->
+            array.put(
+                JSONObject()
+                    .put("name", item.name)
+                    .put("query", item.query)
+                    .put("scope", item.scope)
+                    .put("favoritesOnly", item.favoritesOnly)
+                    .put("sort", item.sort)
+            )
+        }
+        displayPrefs.edit().putString("saved_search_filters", array.toString()).apply()
     }
 
     fun setProfile(profile: UserProfile) {
@@ -405,6 +524,33 @@ data class ReminderSettings(
     val festivalEnabled: Boolean = true,
     val birthdayEnabled: Boolean = true,
     val lastReminderRecord: String = ""
+)
+
+data class HomeCarouselSettings(
+    val customEnabled: Boolean = false,
+    val customTitle: String = "我的轮播",
+    val autoIntervalSeconds: Int = 5,
+    val customSentenceIds: List<Long> = emptyList()
+)
+
+data class PersonalizationSettings(
+    val detailFontId: String = "wenkai",
+    val selectedThemeId: String = "mint",
+    val themeSaturation: Float = 1f,
+    val themeTransparency: Float = 0.18f
+)
+
+data class SearchPreferences(
+    val recentSearches: List<String> = emptyList(),
+    val savedFilters: List<SavedSearchFilter> = emptyList()
+)
+
+data class SavedSearchFilter(
+    val name: String,
+    val query: String,
+    val scope: String,
+    val favoritesOnly: Boolean,
+    val sort: String
 )
 
 const val DefaultUsername = "采风人_001"

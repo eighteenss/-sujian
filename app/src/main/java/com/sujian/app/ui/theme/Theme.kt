@@ -7,6 +7,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import com.sujian.app.data.PersonalizationSettings
 
 private val LightColors: ColorScheme = lightColorScheme(
     primary = Color(0xFF315B52),
@@ -35,11 +36,68 @@ private val DarkColors: ColorScheme = darkColorScheme(
 @Composable
 fun SuJianTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
+    personalizationSettings: PersonalizationSettings = PersonalizationSettings(),
     content: @Composable () -> Unit
 ) {
+    val colors = if (darkTheme) DarkColors else LightColors
     MaterialTheme(
-        colorScheme = if (darkTheme) DarkColors else LightColors,
+        colorScheme = if (darkTheme) colors else colors.personalized(personalizationSettings),
         typography = SuJianTypography,
         content = content
+    )
+}
+
+private fun ColorScheme.personalized(settings: PersonalizationSettings): ColorScheme {
+    val accent = themeColor(settings.selectedThemeId).adjustSaturation(settings.themeSaturation)
+    val softAccent = surface.blendWith(accent, settings.themeTransparency.coerceIn(0f, 0.6f))
+    return copy(
+        primary = accent.darken(0.22f),
+        primaryContainer = accent.copy(alpha = 1f),
+        secondary = accent.darken(0.34f),
+        tertiary = accent.darken(0.12f),
+        surfaceVariant = softAccent,
+        background = background.blendWith(accent, settings.themeTransparency * 0.45f)
+    )
+}
+
+private fun themeColor(themeId: String): Color {
+    return when (themeId) {
+        "peach" -> Color(0xFFFFB7A5)
+        "lemon" -> Color(0xFFFFE082)
+        "lilac" -> Color(0xFFC8B6FF)
+        "sky" -> Color(0xFF91D5FF)
+        "rose" -> Color(0xFFFF9EB5)
+        "sage" -> Color(0xFFA8D5BA)
+        "apricot" -> Color(0xFFFFC89A)
+        else -> Color(0xFF8FE3C0)
+    }
+}
+
+private fun Color.adjustSaturation(factor: Float): Color {
+    val gray = red * 0.299f + green * 0.587f + blue * 0.114f
+    return Color(
+        red = (gray + (red - gray) * factor).coerceIn(0f, 1f),
+        green = (gray + (green - gray) * factor).coerceIn(0f, 1f),
+        blue = (gray + (blue - gray) * factor).coerceIn(0f, 1f),
+        alpha = alpha
+    )
+}
+
+private fun Color.darken(amount: Float): Color {
+    return Color(
+        red = (red * (1f - amount)).coerceIn(0f, 1f),
+        green = (green * (1f - amount)).coerceIn(0f, 1f),
+        blue = (blue * (1f - amount)).coerceIn(0f, 1f),
+        alpha = alpha
+    )
+}
+
+private fun Color.blendWith(other: Color, amount: Float): Color {
+    val ratio = amount.coerceIn(0f, 1f)
+    return Color(
+        red = red * (1f - ratio) + other.red * ratio,
+        green = green * (1f - ratio) + other.green * ratio,
+        blue = blue * (1f - ratio) + other.blue * ratio,
+        alpha = alpha
     )
 }
