@@ -479,6 +479,11 @@ class SuJianViewModel(private val repository: SentenceRepository) : ViewModel() 
         personalizationSettings.value = repository.getPersonalizationSettings()
     }
 
+    fun setSelectedSentenceTemplateId(templateId: String) {
+        repository.setSelectedSentenceTemplateId(templateId)
+        personalizationSettings.value = repository.getPersonalizationSettings()
+    }
+
     fun setThemeSaturation(value: Float) {
         repository.setThemeSaturation(value)
         personalizationSettings.value = repository.getPersonalizationSettings()

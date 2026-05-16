@@ -131,6 +131,7 @@ class SentenceRepository(
         return PersonalizationSettings(
             detailFontId = displayPrefs.getString("detail_font_id", null).orEmpty().ifBlank { "wenkai" },
             selectedThemeId = displayPrefs.getString("selected_theme_id", null).orEmpty().ifBlank { "mint" },
+            selectedSentenceTemplateId = displayPrefs.getString("selected_sentence_template_id", null).orEmpty().ifBlank { "classic" },
             themeSaturation = displayPrefs.getFloat("theme_saturation", 1f).coerceIn(0.4f, 1.6f),
             themeTransparency = displayPrefs.getFloat("theme_transparency", 0.18f).coerceIn(0f, 0.6f)
         )
@@ -142,6 +143,10 @@ class SentenceRepository(
 
     fun setSelectedThemeId(themeId: String) {
         displayPrefs.edit().putString("selected_theme_id", themeId.ifBlank { "mint" }).apply()
+    }
+
+    fun setSelectedSentenceTemplateId(templateId: String) {
+        displayPrefs.edit().putString("selected_sentence_template_id", templateId.ifBlank { "classic" }).apply()
     }
 
     fun setThemeSaturation(value: Float) {
@@ -536,6 +541,7 @@ data class HomeCarouselSettings(
 data class PersonalizationSettings(
     val detailFontId: String = "wenkai",
     val selectedThemeId: String = "mint",
+    val selectedSentenceTemplateId: String = "classic",
     val themeSaturation: Float = 1f,
     val themeTransparency: Float = 0.18f
 )

@@ -60,6 +60,7 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
@@ -126,6 +127,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
@@ -221,6 +224,7 @@ fun SuJianApp(viewModel: SuJianViewModel) {
             onCarouselAutoIntervalChange = viewModel::setCarouselAutoIntervalSeconds,
             onDetailFontChange = viewModel::setDetailFontId,
             onThemeSelect = viewModel::setSelectedThemeId,
+            onSentenceTemplateSelect = viewModel::setSelectedSentenceTemplateId,
             onThemeSaturationChange = viewModel::setThemeSaturation,
             onThemeTransparencyChange = viewModel::setThemeTransparency,
             onCreate = viewModel::startCreate,
@@ -346,6 +350,7 @@ private enum class MainPage {
     Feedback,
     Help,
     DeveloperNote,
+    AchievementWall,
     YearReport,
     Backup,
     BackupPath,
@@ -358,6 +363,7 @@ private enum class MainPage {
     Personalization,
     ThemeSettings,
     TemplateSettings,
+    SentenceTemplateSettings,
     FontSettings,
     CarouselSettings,
     FavoriteCarouselSettings,
@@ -378,6 +384,14 @@ private data class ThemePreset(
     val color: Color
 )
 
+private data class SentenceTemplatePreset(
+    val id: String,
+    val name: String,
+    val hint: String,
+    val previewRes: Int,
+    val drawableRes: Int
+)
+
 private data class DetailFontOption(
     val id: String,
     val name: String,
@@ -394,6 +408,37 @@ private val themePresets = listOf(
     ThemePreset("rose", "玫瑰软糖", "明亮但不过甜的收藏感", Color(0xFFFF9EB5)),
     ThemePreset("sage", "鼠尾草风", "低饱和绿，温润耐看", Color(0xFFA8D5BA)),
     ThemePreset("apricot", "杏子微雨", "淡橙与纸色相近，柔软自然", Color(0xFFFFC89A))
+)
+
+private val sentenceTemplatePresets = listOf(
+    SentenceTemplatePreset(
+        id = "classic",
+        name = "旧纸留白",
+        hint = "沿用当前阅读纸张，适合长段正文",
+        previewRes = R.drawable.sujian_reading_template_1,
+        drawableRes = R.drawable.reading_template_stretch
+    ),
+    SentenceTemplatePreset(
+        id = "rice",
+        name = "米笺晴窗",
+        hint = "淡金边框和宣纸纹理，安静耐看",
+        previewRes = R.drawable.sentence_template_rice_paper,
+        drawableRes = R.drawable.sentence_template_rice_paper_stretch
+    ),
+    SentenceTemplatePreset(
+        id = "mint",
+        name = "青雾漫纸",
+        hint = "浅绿水墨边缘，适合清爽的摘录",
+        previewRes = R.drawable.sentence_template_mint_wash,
+        drawableRes = R.drawable.sentence_template_mint_wash_stretch
+    ),
+    SentenceTemplatePreset(
+        id = "peach",
+        name = "桃枝小札",
+        hint = "浅桃纸面和角花压纹，柔和有祝福感",
+        previewRes = R.drawable.sentence_template_peach_letter,
+        drawableRes = R.drawable.sentence_template_peach_letter_stretch
+    )
 )
 
 private val detailFontOptions = listOf(
@@ -777,6 +822,10 @@ private fun detailFontFamily(fontId: String): FontFamily {
     return detailFontOptions.firstOrNull { it.id == fontId }?.fontFamily ?: FontFamily.Default
 }
 
+private fun sentenceTemplateById(templateId: String): SentenceTemplatePreset {
+    return sentenceTemplatePresets.firstOrNull { it.id == templateId } ?: sentenceTemplatePresets.first()
+}
+
 @Composable
 private fun SuJianScreen(
     currentPage: MainPage,
@@ -794,6 +843,7 @@ private fun SuJianScreen(
     onCarouselAutoIntervalChange: (Int) -> Unit,
     onDetailFontChange: (String) -> Unit,
     onThemeSelect: (String) -> Unit,
+    onSentenceTemplateSelect: (String) -> Unit,
     onThemeSaturationChange: (Float) -> Unit,
     onThemeTransparencyChange: (Float) -> Unit,
     onCreate: () -> Unit,
@@ -835,6 +885,7 @@ private fun SuJianScreen(
     onDeleteSource: (SourceItem) -> Unit,
     onMergeSource: (SourceItem, SourceItem) -> Unit
 ) {
+    val achievementState = remember(uiState) { buildAchievementWallState(uiState) }
     CompositionLocalProvider(LocalSentenceFontFamily provides detailFontFamily(uiState.personalizationSettings.detailFontId)) {
         Scaffold(
             bottomBar = {
@@ -970,6 +1021,7 @@ private fun SuJianScreen(
             MainPage.Mine -> MineScreen(
                 entries = uiState.allEntries,
                 profile = uiState.profile,
+                achievementState = achievementState,
                 modifier = Modifier.padding(padding),
                 onDraftsClick = { onNavigate(MainPage.Drafts) },
                 onTrashClick = { onNavigate(MainPage.Trash) },
@@ -981,7 +1033,14 @@ private fun SuJianScreen(
                 onSourceSentencesClick = { onNavigate(MainPage.SourceSentences) },
                 onPersonalizationClick = { onNavigate(MainPage.Personalization) },
                 onAboutClick = { onNavigate(MainPage.About) },
+                onAchievementWallClick = { onNavigate(MainPage.AchievementWall) },
                 onYearReportClick = { onOpenReport(MainPage.Mine) }
+            )
+            MainPage.AchievementWall -> AchievementWallScreen(
+                state = achievementState,
+                profile = uiState.profile,
+                modifier = Modifier.padding(padding),
+                onBack = { onNavigate(MainPage.Mine) }
             )
             MainPage.Drafts -> SentenceListScreen(
                 title = "草稿箱",
@@ -1164,7 +1223,14 @@ private fun SuJianScreen(
             )
             MainPage.TemplateSettings -> TemplateSettingsScreen(
                 modifier = Modifier.padding(padding),
-                onBack = { onNavigate(MainPage.Personalization) }
+                onBack = { onNavigate(MainPage.Personalization) },
+                onSentenceTemplateClick = { onNavigate(MainPage.SentenceTemplateSettings) }
+            )
+            MainPage.SentenceTemplateSettings -> SentenceTemplateSettingsScreen(
+                modifier = Modifier.padding(padding),
+                settings = uiState.personalizationSettings,
+                onBack = { onNavigate(MainPage.TemplateSettings) },
+                onTemplateSelect = onSentenceTemplateSelect
             )
             MainPage.FontSettings -> FontSettingsScreen(
                 modifier = Modifier.padding(padding),
@@ -2984,6 +3050,7 @@ private fun SelectableSentenceRow(
 private fun MineScreen(
     entries: List<SentenceEntry>,
     profile: UserProfile,
+    achievementState: AchievementWallState,
     modifier: Modifier = Modifier,
     onDraftsClick: () -> Unit,
     onTrashClick: () -> Unit,
@@ -2995,6 +3062,7 @@ private fun MineScreen(
     onSourceSentencesClick: () -> Unit,
     onPersonalizationClick: () -> Unit,
     onAboutClick: () -> Unit,
+    onAchievementWallClick: () -> Unit,
     onYearReportClick: () -> Unit
 ) {
     val favoriteCount = entries.count { it.isFavorite }
@@ -3031,6 +3099,13 @@ private fun MineScreen(
         }
 
         item {
+            AchievementWallEntryStrip(
+                state = achievementState,
+                onClick = onAchievementWallClick
+            )
+        }
+
+        item {
             Card(
                 modifier = Modifier.clickable(onClick = onYearReportClick),
                 shape = RoundedCornerShape(8.dp),
@@ -3050,6 +3125,7 @@ private fun MineScreen(
 
         item {
             SectionCard(title = "功能") {
+                MenuRow(Icons.Default.EmojiEvents, "勋章墙", "查看成就、等级和升级进度", onClick = onAchievementWallClick)
                 MenuRow(Icons.Default.Palette, "个性化", "主题、模板、字体和轮播图", onClick = onPersonalizationClick)
                 MenuRow(Icons.Default.Inbox, "草稿箱", "未发布句子会在这里继续编辑", onClick = onDraftsClick)
                 MenuRow(Icons.Default.Delete, "垃圾桶", "已删除句子会保留 30 天", onClick = onTrashClick)
@@ -3073,7 +3149,7 @@ private fun MineScreen(
 
         item {
             SectionCard(title = "\u5173\u4e8e") {
-                MenuRow(Icons.Default.Info, "\u5173\u4e8e\u7d20\u7b3a", "v1.0\uff082026-05-10\uff09", onClick = onAboutClick)
+                MenuRow(Icons.Default.Info, "\u5173\u4e8e\u7d20\u7b3a", "v2.1", onClick = onAboutClick)
             }
         }
     }
@@ -3962,11 +4038,101 @@ private fun ThemeTuneDialog(
 @Composable
 private fun TemplateSettingsScreen(
     modifier: Modifier = Modifier,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onSentenceTemplateClick: () -> Unit
 ) {
     SimpleTopScreen(title = "模板", modifier = modifier, onBack = onBack) {
-        SectionCard(title = "句子模板") {
-            Text("模板管理入口已迁移到个性化页，具体模板编辑能力后续继续完善。", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        SectionCard(title = "模板管理") {
+            MenuRow(
+                icon = Icons.Default.BookmarkBorder,
+                title = "句子卡片模板",
+                subtitle = "切换句子详情页的纸张背景",
+                onClick = onSentenceTemplateClick
+            )
+        }
+    }
+}
+
+@Composable
+private fun SentenceTemplateSettingsScreen(
+    modifier: Modifier = Modifier,
+    settings: PersonalizationSettings,
+    onBack: () -> Unit,
+    onTemplateSelect: (String) -> Unit
+) {
+    var previewTemplate by remember { mutableStateOf<SentenceTemplatePreset?>(null) }
+    previewTemplate?.let { template ->
+        AlertDialog(
+            onDismissRequest = { previewTemplate = null },
+            title = { Text(template.name) },
+            text = {
+                Image(
+                    painter = painterResource(template.previewRes),
+                    contentDescription = null,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(360.dp)
+                        .clip(RoundedCornerShape(8.dp)),
+                    contentScale = ContentScale.Crop
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { previewTemplate = null }) {
+                    Text("完成")
+                }
+            }
+        )
+    }
+
+    SimpleTopScreen(title = "句子卡片模板", modifier = modifier, onBack = onBack) {
+        SectionCard(title = "预置模板") {
+            sentenceTemplatePresets.forEach { template ->
+                SentenceTemplatePresetRow(
+                    template = template,
+                    selected = settings.selectedSentenceTemplateId == template.id,
+                    onSelect = { onTemplateSelect(template.id) },
+                    onPreview = { previewTemplate = template }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SentenceTemplatePresetRow(
+    template: SentenceTemplatePreset,
+    selected: Boolean,
+    onSelect: () -> Unit,
+    onPreview: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onSelect)
+            .padding(vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Image(
+            painter = painterResource(template.previewRes),
+            contentDescription = null,
+            modifier = Modifier
+                .width(42.dp)
+                .height(58.dp)
+                .clip(RoundedCornerShape(8.dp)),
+            contentScale = ContentScale.Crop
+        )
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(template.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(template.hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (selected) {
+            Icon(Icons.Default.Check, contentDescription = "已选择", tint = Color.Gray)
+        } else {
+            Spacer(modifier = Modifier.size(24.dp))
+        }
+        IconButton(onClick = onPreview) {
+            Icon(Icons.Default.MoreVert, contentDescription = "预览模板")
         }
     }
 }
@@ -4498,6 +4664,23 @@ private fun hashPrivatePassword(password: String): String {
     return bytes.joinToString("") { "%02x".format(it) }
 }
 
+@Composable
+private fun NinePatchBackground(
+    drawableRes: Int,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val drawable = remember(drawableRes, context) {
+        context.resources.getDrawable(drawableRes, context.theme).mutate()
+    }
+    Canvas(modifier = modifier) {
+        drawIntoCanvas { canvas ->
+            drawable.setBounds(0, 0, size.width.roundToInt(), size.height.roundToInt())
+            drawable.draw(canvas.nativeCanvas)
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SentenceDetailScreen(
@@ -4510,13 +4693,13 @@ private fun SentenceDetailScreen(
     onToggleFavorite: () -> Unit
 ) {
     val context = LocalContext.current
+    val selectedTemplate = sentenceTemplateById(settings.selectedSentenceTemplateId)
     val detailHeight = remember(entry.body, entry.imageUri) {
         val textLines = (entry.body.length / 18) + 1
         val textHeight = textLines.coerceAtLeast(1) * 30 + 124
         val imageHeight = if (entry.imageUri.isNotBlank()) 180 else 0
         (textHeight + imageHeight + 120).coerceAtLeast(320).dp
     }
-    val capHeight = 84.dp
     Scaffold(
         modifier = modifier,
         topBar = {
@@ -4574,32 +4757,10 @@ private fun SentenceDetailScreen(
                         .clip(RoundedCornerShape(8.dp))
                         .background(MaterialTheme.colorScheme.surface)
                 ) {
-                    Column(modifier = Modifier.fillMaxSize()) {
-                        Image(
-                            painter = painterResource(id = R.drawable.reading_template_top),
-                            contentDescription = null,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(capHeight),
-                            contentScale = ContentScale.FillBounds
-                        )
-                        Image(
-                            painter = painterResource(id = R.drawable.reading_template_middle),
-                            contentDescription = null,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f),
-                            contentScale = ContentScale.FillBounds
-                        )
-                        Image(
-                            painter = painterResource(id = R.drawable.reading_template_bottom),
-                            contentDescription = null,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(capHeight),
-                            contentScale = ContentScale.FillBounds
-                        )
-                    }
+                    NinePatchBackground(
+                        drawableRes = selectedTemplate.drawableRes,
+                        modifier = Modifier.fillMaxSize()
+                    )
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
@@ -4871,7 +5032,7 @@ private fun AboutScreen(modifier: Modifier = Modifier, onBack: () -> Unit) {
                 item {
                     SectionCard(title = "\u7248\u672c\u4fe1\u606f") {
                         Text("\u5e94\u7528\u540d\u79f0\uff1a\u7d20\u7b3a")
-                        Text("\u5f53\u524d\u7248\u672c\uff1av1.0")
+                        Text("\u5f53\u524d\u7248\u672c\uff1av2.1")
                         Text("\u66f4\u65b0\u65e5\u671f\uff1a2026-05-10")
                         Text("\u8fd0\u884c\u65b9\u5f0f\uff1a\u79bb\u7ebf\u672c\u5730\u8bb0\u5f55\uff0c\u4e0d\u4f9d\u8d56\u4e91\u7aef\u6570\u636e\u5e93")
                         Button(onClick = { showLatestTip = true }, shape = RoundedCornerShape(8.dp)) {
@@ -4910,11 +5071,54 @@ private data class FeatureSection(
 @Composable
 private fun FeatureIntroScreen(modifier: Modifier = Modifier, onBack: () -> Unit) {
     val sections = listOf(
-        FeatureSection("\u53e5\u5b50\u8bb0\u5f55", listOf("\u672c\u5730\u4fdd\u5b58" to "\u53e5\u5b50\u3001\u6807\u7b7e\u3001\u6765\u6e90\u3001\u5907\u6ce8\u3001\u6536\u85cf\u7b49\u5185\u5bb9\u90fd\u4fdd\u5b58\u5728\u624b\u673a\u672c\u5730\u3002", "\u5361\u7247\u5217\u8868" to "\u9996\u9875\u4ee5\u5361\u7247\u65b9\u5f0f\u5c55\u793a\u53e5\u5b50\uff0c\u652f\u6301\u7f16\u8f91\u3001\u5220\u9664\u548c\u6536\u85cf\u3002")),
-        FeatureSection("\u53d1\u5e03\u4e0e\u7f16\u8f91", listOf("\u53d1\u5e03\u9875" to "\u652f\u6301\u65b0\u5efa\u53e5\u5b50\u3001\u9009\u62e9\u6807\u7b7e\u548c\u6765\u6e90\u3001\u4fdd\u5b58\u8349\u7a3f\u6216\u76f4\u63a5\u53d1\u5e03\u3002", "\u5bcc\u6587\u672c" to "\u9884\u7559\u5b57\u53f7\u3001\u989c\u8272\u3001\u5bf9\u9f50\u548c\u56fe\u7247\u7b49\u6269\u5c55\u80fd\u529b\u3002")),
-        FeatureSection("\u641c\u7d22\u4e0e\u7b5b\u9009", listOf("\u8303\u56f4\u641c\u7d22" to "\u53ef\u6309\u5168\u90e8\u3001\u6b63\u6587\u3001\u6807\u7b7e\u3001\u6765\u6e90\u3001\u5907\u6ce8\u7b49\u8303\u56f4\u68c0\u7d22\u3002", "\u6536\u85cf\u7b5b\u9009" to "\u53ef\u5feb\u901f\u53ea\u770b\u5df2\u6536\u85cf\u7684\u53e5\u5b50\u3002")),
-        FeatureSection("\u6211\u7684\u4e0e\u8bbe\u7f6e", listOf("\u6211\u7684\u9875" to "\u6c47\u603b\u529f\u80fd\u5165\u53e3\u3001\u53e5\u5b50\u7edf\u8ba1\u3001\u5173\u4e8e\u4fe1\u606f\u548c\u8d26\u53f7\u5c55\u793a\u3002", "\u8d26\u53f7\u8bbe\u7f6e" to "\u652f\u6301\u81ea\u5b9a\u4e49\u5934\u50cf\u3001\u7528\u6237\u540d\u548c\u4e2a\u6027\u6807\u7b7e\u3002")),
-        FeatureSection("\u6570\u636e\u5907\u4efd", listOf("\u5907\u4efd\u5bfc\u51fa" to "\u53ef\u6309\u6708\u4efd\u3001\u6765\u6e90\u3001\u6807\u7b7e\u548c\u6536\u85cf\u72b6\u6001\u7b5b\u9009\u540e\u751f\u6210 zip \u5907\u4efd\u3002", "\u672c\u5730\u8def\u5f84" to "\u53ef\u8bbe\u7f6e\u5907\u4efd\u6587\u4ef6\u4fdd\u5b58\u8def\u5f84\u3002"))
+        FeatureSection(
+            "首页与回看",
+            listOf(
+                "三组轮播" to "首页聚合收藏句子、最近创建和自定义轮播，支持自动切换和进入句子详情。",
+                "轻搜索入口" to "顶部搜索入口进入独立搜索页，可查看最近搜索、热门标签和当前筛选条件。",
+                "提醒弹窗" to "进入应用时会按设置展示生日、纪念日、节日和句子周年回顾。"
+            )
+        ),
+        FeatureSection(
+            "句子记录",
+            listOf(
+                "发布与草稿" to "发布页支持正文、标签、来源、备注、收藏、图片、富文本样式和可选专辑；未发布内容可保存到草稿箱。",
+                "阅读详情" to "双击句子卡片可进入详情页，按模板、字体和正文长度展示阅读卡片，并支持保存或分享图片。",
+                "垃圾桶" to "删除后的句子会先进入垃圾桶，可恢复、永久删除、批量清理，并在保留期后自动清理。"
+            )
+        ),
+        FeatureSection(
+            "整理与检索",
+            listOf(
+                "搜索筛选" to "可按全部、正文、标签、来源、备注、无标签、无来源检索，并按创建时间、更新时间或长度排序。",
+                "标签与来源管理" to "句子管理页集中维护标签和来源，支持查看关联句子、重命名、删除、合并和修改类别。",
+                "我的专辑" to "专辑用于把句子归档成册，支持封面、描述、排序、批量移动、私密专辑和密码校验。"
+            )
+        ),
+        FeatureSection(
+            "统计与成长",
+            listOf(
+                "句子统计" to "句子管理页展示标签统计、来源统计和当月热力图，帮助回看记录分布。",
+                "报告中心" to "报告中心支持周报、月报、年报切换，汇总新增数量、常用标签、常见来源、最长句子和收藏类别。",
+                "成就勋章墙" to "我的页展示勋章入口，按记录、整理、回顾、个性化、备份等维度记录长期使用进度。"
+            )
+        ),
+        FeatureSection(
+            "我的与个性化",
+            listOf(
+                "账号资料" to "可设置头像、用户名、性别、生日和个性签名，新安装用户会先完成初始化资料。",
+                "个性化" to "主题、句子模板、字体和轮播图统一放在个性化入口中，可调整阅读气质和首页展示。",
+                "关于与反馈" to "关于页展示版本信息；反馈页保留电话、QQ 和微信联系方式。"
+            )
+        ),
+        FeatureSection(
+            "本地数据与安全",
+            listOf(
+                "离线存储" to "句子、草稿、专辑、设置和个人资料保存在手机本地 Room/SQLite 与本地偏好中，不依赖云端同步。",
+                "备份导出" to "数据备份可按月份、收藏、来源和标签筛选后导出 zip，并包含句子图片和富文本字段。",
+                "导入迁移" to "设置页提供 zip/json 导入和数据迁移说明，导入时会按 stableId 跳过已存在句子，减少重复。"
+            )
+        )
     )
     var expanded by remember { mutableStateOf<String?>(null) }
 
@@ -4949,12 +5153,18 @@ private fun FeedbackScreen(modifier: Modifier = Modifier, onBack: () -> Unit) {
 @Composable
 private fun HelpScreen(modifier: Modifier = Modifier, onBack: () -> Unit) {
     val helps = listOf(
-        "\u600e\u4e48\u65b0\u5efa\u4e00\u6761\u53e5\u5b50\uff1f" to "\u70b9\u51fb\u5e95\u90e8\u4e2d\u95f4\u7684 + \u8fdb\u5165\u53d1\u5e03\u9875\uff0c\u586b\u5199\u6b63\u6587\u540e\u4fdd\u5b58\u6216\u53d1\u5e03\u3002",
-        "\u53e5\u5b50\u4f1a\u4e0a\u4f20\u5230\u7f51\u4e0a\u5417\uff1f" to "\u4e0d\u4f1a\u3002\u7d20\u7b3a\u662f\u79bb\u7ebf\u5e94\u7528\uff0c\u6570\u636e\u4fdd\u5b58\u5728\u624b\u673a\u672c\u5730\u3002",
-        "\u600e\u4e48\u627e\u56de\u7279\u5b9a\u53e5\u5b50\uff1f" to "\u5728\u9996\u9875\u641c\u7d22\u6846\u8f93\u5165\u5173\u952e\u8bcd\uff0c\u4e5f\u53ef\u5207\u6362\u641c\u7d22\u8303\u56f4\u5230\u6807\u7b7e\u3001\u6765\u6e90\u6216\u5907\u6ce8\u3002",
-        "\u5907\u4efd\u6587\u4ef6\u5728\u54ea\u91cc\uff1f" to "\u8fdb\u5165\u6211\u7684 > \u8bbe\u7f6e > \u6570\u636e\u5907\u4efd\u6216\u5907\u4efd\u8def\u5f84\u8bbe\u7f6e\uff0c\u53ef\u67e5\u770b\u5e76\u8c03\u6574\u4fdd\u5b58\u8def\u5f84\u3002",
-        "\u5934\u50cf\u4e0d\u663e\u793a\u600e\u4e48\u529e\uff1f" to "\u8bf7\u91cd\u65b0\u8fdb\u5165\u8d26\u53f7\u8bbe\u7f6e\u9009\u62e9\u76f8\u518c\u6216\u62cd\u6444\u5934\u50cf\uff0c\u4fdd\u5b58\u540e\u4f1a\u540c\u6b65\u5230\u6211\u7684\u9875\u3002",
-        "\u6a21\u62df\u5668\u8fd0\u884c\u4e0d\u8d77\u6765\u600e\u4e48\u529e\uff1f" to "\u5148\u786e\u8ba4 Android Studio \u5df2\u5b8c\u6210 Gradle Sync\uff0c\u7136\u540e\u5728 Device Manager \u542f\u52a8 Sujian_Pixel \u6216\u5176\u4ed6\u6a21\u62df\u5668\u3002"
+        "怎么新建或编辑一句话？" to "点击底部“发布”进入发布页，填写正文后可直接发布，也可添加标签、来源、图片、备注、富文本样式和专辑。编辑已发布句子时返回不会生成草稿分身。",
+        "退出发布页时内容会丢吗？" to "新建句子时可手动点“存草稿”。如果从新建页直接返回，应用会先生成临时草稿并询问是否保留；草稿可在“我的 > 草稿箱”继续编辑。",
+        "怎么快速找回某一句？" to "在首页点搜索入口进入独立搜索页，可按正文、标签、来源、备注、无标签或无来源检索，也可使用最近搜索、热门标签、收藏筛选和排序。",
+        "标签、来源和专辑分别做什么？" to "标签适合标记主题，来源适合记录出处，专辑适合把多条句子收成一个册子。标签/来源在“句子”页管理，专辑也在“句子”页的“我的专辑”中维护。",
+        "私密专辑怎么使用？" to "在专辑编辑中打开私密状态并设置密码。之后进入该私密专辑需要验证密码，也可以在“我的 > 设置 > 安全 > 专辑密码”重设或覆盖密码。",
+        "删除的句子还能恢复吗？" to "可以。删除后先进入“我的 > 垃圾桶”，在那里可以恢复、永久删除或清空；超过保留期的垃圾桶内容会自动清理。",
+        "备份文件在哪里，换手机怎么迁移？" to "进入“我的 > 设置 > 数据备份”选择范围并导出 zip；保存位置可在“备份路径设置”里查看或调整。换手机前先备份，换机后从“数据导入”导入 zip/json。",
+        "备份会包含图片和样式吗？" to "会。当前备份会写入句子正文、标签、来源、备注、收藏、图片备份路径和富文本样式字段；导入 zip 时会尽量恢复图片到当前设备的私有图片目录。",
+        "句子会上传到网上吗？" to "不会。当前版本是离线本地应用，数据保存在手机本地 Room/SQLite 数据库和本地偏好中；如果需要换机或留档，请手动导出备份。",
+        "首页轮播和阅读样式在哪里调？" to "进入“我的 > 个性化”，可调整主题、句子模板、字体和轮播图。轮播图里可以设置自动切换时间，也可以配置首页自定义轮播。",
+        "生日、节日和纪念日提醒怎么关闭？" to "进入“我的 > 设置 > 提醒”，可分别关闭纪念日提醒、节日提醒和生日祝福。备份提醒则在“数据备份”页的自动备份提醒卡片中设置。",
+        "头像或个人资料不对怎么办？" to "进入“我的 > 设置 > 账号设置”，可重新选择头像、修改用户名、性别、生日和个性签名，保存后会同步到我的页顶部资料区。"
     )
     SimpleTopScreen(title = "\u5e2e\u52a9", modifier = modifier, onBack = onBack) {
         helps.forEach { item ->
@@ -7462,7 +7672,7 @@ private fun StoredImage(
 }
 
 @Composable
-private fun ProfileAvatar(avatarUri: String, modifier: Modifier = Modifier) {
+fun ProfileAvatar(avatarUri: String, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val imageBitmap = remember(avatarUri) {
         avatarUri.takeIf { it.isNotBlank() }?.let { raw ->
